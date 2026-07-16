@@ -19,24 +19,31 @@ find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
 
-file(
-  GLOB_RECURSE
-  BSTTC_OBS_BROWSER_PANEL_HEADERS
-  CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/.deps/*/frontend/browser-panel.hpp"
-  "${CMAKE_CURRENT_BINARY_DIR}/../.deps/*/frontend/browser-panel.hpp"
-)
+set(WEBVIEW2_SDK_DIR "" CACHE PATH "Path to extracted Microsoft.Web.WebView2 NuGet package")
 
-if(BSTTC_OBS_BROWSER_PANEL_HEADERS)
-  list(GET BSTTC_OBS_BROWSER_PANEL_HEADERS 0 BSTTC_OBS_BROWSER_PANEL_HEADER)
-  get_filename_component(BSTTC_OBS_FRONTEND_DIR "${BSTTC_OBS_BROWSER_PANEL_HEADER}" DIRECTORY)
-  target_include_directories(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE "${BSTTC_OBS_FRONTEND_DIR}" "${BSTTC_OBS_FRONTEND_DIR}/docks"
-  )
-  message(STATUS "BSTTC using OBS frontend headers from ${BSTTC_OBS_FRONTEND_DIR}")
-else()
-  message(FATAL_ERROR "Could not find OBS frontend/browser-panel.hpp in downloaded OBS sources")
+if(WIN32)
+  if(NOT WEBVIEW2_SDK_DIR AND DEFINED ENV{WEBVIEW2_SDK_DIR})
+    set(WEBVIEW2_SDK_DIR "$ENV{WEBVIEW2_SDK_DIR}")
+  endif()
+
+  if(NOT WEBVIEW2_SDK_DIR)
+    message(FATAL_ERROR "WEBVIEW2_SDK_DIR must point to the extracted Microsoft.Web.WebView2 package")
+  endif()
+
+  set(WEBVIEW2_INCLUDE_DIR "${WEBVIEW2_SDK_DIR}/build/native/include")
+  set(WEBVIEW2_LIBRARY "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2Loader.dll.lib")
+
+  if(NOT EXISTS "${WEBVIEW2_INCLUDE_DIR}/WebView2.h")
+    message(FATAL_ERROR "WebView2.h not found at ${WEBVIEW2_INCLUDE_DIR}")
+  endif()
+
+  if(NOT EXISTS "${WEBVIEW2_LIBRARY}")
+    message(FATAL_ERROR "WebView2 loader import library not found at ${WEBVIEW2_LIBRARY}")
+  endif()
+
+  target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_INCLUDE_DIR}")
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_LIBRARY}" ole32)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
 target_link_libraries(
