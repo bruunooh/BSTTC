@@ -45,6 +45,21 @@ Expected local dependencies:
 
 For CI builds, use the included Windows workflow. For local builds, copy these files into the official OBS plugin template or point CMake at an OBS development install that exposes `libobs`, `obs-frontend-api`, and Qt.
 
+## Manual OBS install
+
+Use `BSTTC-OBS-manual-install-0.1.0.zip` from the workflow artifact for manual installation. Extract it directly into the OBS installation directory, usually:
+
+```text
+C:\Program Files\obs-studio
+```
+
+After extraction, these files should exist:
+
+```text
+C:\Program Files\obs-studio\obs-plugins\64bit\bsttc.dll
+C:\Program Files\obs-studio\data\obs-plugins\bsttc\locale\en-US.ini
+```
+
 ## Next implementation step
 
 For a release-ready plugin, add one of these:
