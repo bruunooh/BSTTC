@@ -456,13 +456,13 @@ bool openChatDock(bool prompt)
 	dock = new WebViewChatWidget(channel);
 	dock->setObjectName(kDockId);
 	dock->resize(340, 620);
-	dock->setWindowTitle("BSTTC Chat");
+	dock->setWindowTitle("BSTTC");
 	QObject::connect(dock, &QObject::destroyed, [](QObject *object) {
 		if (object == dock)
 			dock = nullptr;
 	});
 
-	if (!obs_frontend_add_dock_by_id(kDockId, "BSTTC Chat", dock)) {
+	if (!obs_frontend_add_dock_by_id(kDockId, "BSTTC", dock)) {
 		delete dock;
 		dock = nullptr;
 		blog(LOG_WARNING, "[bsttc] Could not add dock");
@@ -520,7 +520,7 @@ bool obs_module_load(void)
 	blog(LOG_WARNING, "[bsttc] WebView2 dock is Windows-only");
 	return false;
 #else
-	obs_frontend_add_tools_menu_item("BSTTC Chat", openChatDockCallback, nullptr);
+	obs_frontend_add_tools_menu_item("BSTTC", openChatDockCallback, nullptr);
 	obs_frontend_add_tools_menu_item("BSTTC Kanal festlegen", setChannelCallback, nullptr);
 	obs_frontend_add_tools_menu_item("BSTTC Test-Hervorhebung", testHighlightCallback, nullptr);
 	blog(LOG_INFO, "[bsttc] loaded");
