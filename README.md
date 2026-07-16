@@ -22,6 +22,8 @@ Use `Tools` -> `BSTTC Hervorhebung` to configure how messages from your channel 
 
 Use `Tools` -> `BSTTC Test-Hervorhebung` to bold the latest visible chat line. This verifies the WebView2/CSS injection without requiring an active Shared Chat session.
 
+BSTTC stores its settings in its own `settings.ini` file below the current user's application data folder.
+
 To test the real Shared Chat logic, start a Stream Together session with Shared Chat enabled and send messages from both participating channels. Messages that originate from the channel shown in this dock should be bold; messages that originate from the other shared channel should stay normal.
 
 ## Repository
