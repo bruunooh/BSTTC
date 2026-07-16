@@ -67,8 +67,30 @@ jobs:
           config: RelWithDebInfo
           package: true
 
+      - name: Create manual OBS install ZIP
+        run: |
+          $Package = Get-ChildItem -Path release -Filter "bsttc-0.1.0-windows-x64.zip" | Select-Object -First 1
+          if (-not $Package) {
+            throw "Packaged plugin ZIP not found"
+          }
+
+          $ExtractPath = Join-Path $env:RUNNER_TEMP "bsttc-package"
+          $InstallPath = Join-Path $env:RUNNER_TEMP "bsttc-obs-install"
+          Expand-Archive -Force $Package.FullName -DestinationPath $ExtractPath
+
+          New-Item -ItemType Directory -Force -Path `
+            "$InstallPath\obs-plugins\64bit", `
+            "$InstallPath\data\obs-plugins\bsttc\locale" | Out-Null
+
+          Copy-Item -Force "$ExtractPath\bsttc\bin\64bit\bsttc.dll" "$InstallPath\obs-plugins\64bit\bsttc.dll"
+          Copy-Item -Force "$ExtractPath\bsttc\data\locale\en-US.ini" "$InstallPath\data\obs-plugins\bsttc\locale\en-US.ini"
+
+          Compress-Archive -Force -Path "$InstallPath\*" -DestinationPath "release\BSTTC-OBS-manual-install-0.1.0.zip"
+
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
           name: bsttc-obs-32.1.2-windows-x64
-          path: release/bsttc-0.1.0-windows-x64*.*
+          path: |
+            release/bsttc-0.1.0-windows-x64*.*
+            release/BSTTC-OBS-manual-install-0.1.0.zip
