@@ -28,6 +28,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-shared-chat-highlighter", "en-US")
 namespace {
 constexpr auto *kDockId = "bsttc_twitch_chat";
 constexpr auto *kSettingsGroup = "bsttc";
+constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 
 class WebViewChatWidget final : public QWidget {
 public:
@@ -54,6 +55,57 @@ public:
 			const std::wstring url = chatUrl();
 			webview->Navigate(url.c_str());
 		}
+#endif
+	}
+
+	void testHighlight(int remainingAttempts = 10)
+	{
+#ifdef _WIN32
+		if (!webview) {
+			if (remainingAttempts > 0)
+				QTimer::singleShot(300, this, [this, remainingAttempts]() { testHighlight(remainingAttempts - 1); });
+			return;
+		}
+
+		const QString script = QString::fromUtf8(R"JS(
+(() => {
+  const HIGHLIGHT_CLASS = '%1';
+  let style = document.getElementById('bsttc-test-highlight-style');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'bsttc-test-highlight-style';
+    style.textContent = `
+      .${HIGHLIGHT_CLASS},
+      .${HIGHLIGHT_CLASS} * {
+        font-weight: 800 !important;
+      }
+    `;
+    document.documentElement.appendChild(style);
+  }
+
+  const lines = Array.from(document.querySelectorAll('[data-a-target="chat-line-message"]'));
+  const line = lines.at(-1);
+  if (line) {
+    line.classList.add(HIGHLIGHT_CLASS);
+    line.scrollIntoView({ block: 'nearest' });
+    return 'highlighted';
+  }
+
+  let notice = document.getElementById('bsttc-test-notice');
+  if (!notice) {
+    notice = document.createElement('div');
+    notice.id = 'bsttc-test-notice';
+    notice.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:999999;padding:10px 12px;border-radius:6px;background:#9147ff;color:#fff;font:600 13px Arial,sans-serif;text-align:center;';
+    document.body.appendChild(notice);
+  }
+  notice.textContent = 'BSTTC Test: Schreibe zuerst eine Chatnachricht, dann erneut testen.';
+  setTimeout(() => notice.remove(), 4500);
+  return 'no-lines';
+})();
+)JS")
+					       .arg(QString::fromUtf8(kHighlightClass));
+		const std::wstring wideScript = script.toStdWString();
+		webview->ExecuteScript(wideScript.c_str(), nullptr);
 #endif
 	}
 
@@ -102,7 +154,7 @@ private:
 		const char *script = R"JS(
 (() => {
   const STYLE_ID = 'bsttc-shared-chat-style';
-  const HIGHLIGHT_CLASS = 'bsttc-from-this-channel';
+  const HIGHLIGHT_CLASS = '%1';
   const pending = [];
   const maxPending = 120;
 
@@ -235,7 +287,7 @@ private:
   }
 })();
 )JS";
-		return QString::fromUtf8(script).toStdWString();
+		return QString::fromUtf8(script).arg(QString::fromUtf8(kHighlightClass)).toStdWString();
 	}
 
 	void initialize()
@@ -452,6 +504,14 @@ void setChannelCallback(void *)
 
 	openChatDock(false);
 }
+
+void testHighlightCallback(void *)
+{
+	if (!dock && !openChatDock(true))
+		return;
+
+	static_cast<WebViewChatWidget *>(dock)->testHighlight();
+}
 } // namespace
 
 bool obs_module_load(void)
@@ -462,6 +522,7 @@ bool obs_module_load(void)
 #else
 	obs_frontend_add_tools_menu_item("BSTTC Twitch Chat", openChatDockCallback, nullptr);
 	obs_frontend_add_tools_menu_item("BSTTC Kanal festlegen", setChannelCallback, nullptr);
+	obs_frontend_add_tools_menu_item("BSTTC Test-Hervorhebung", testHighlightCallback, nullptr);
 	blog(LOG_INFO, "[bsttc] loaded");
 	return true;
 #endif
