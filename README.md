@@ -18,6 +18,10 @@ Open `Tools` -> `BSTTC Twitch Chat` if the dock is not already visible. The firs
 
 Use `Tools` -> `BSTTC Kanal festlegen` to change the channel.
 
+Use `Tools` -> `BSTTC Test-Hervorhebung` to bold the latest visible chat line. This verifies the WebView2/CSS injection without requiring an active Shared Chat session.
+
+To test the real Shared Chat logic, start a Stream Together session with Shared Chat enabled and send messages from both participating channels. Messages that originate from the channel shown in this dock should be bold; messages that originate from the other shared channel should stay normal.
+
 ## Repository
 
 Private repository:
