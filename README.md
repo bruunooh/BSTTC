@@ -30,9 +30,9 @@ bruunooh/BSTTC
 
 ## Build notes
 
-This project targets Windows x64 first and is prepared for OBS `32.1.12`.
+This project targets Windows x64 first and is prepared for OBS `32.1.2`.
 
-Important: the GitHub Actions workflow downloads the official OBS plugin template during the run, overlays this plugin's files, computes the SHA256 hash for the configured OBS source archive, then builds and packages the Windows plugin. If OBS does not publish a Git tag named exactly `32.1.12`, the `Fill OBS source archive hash` step will fail clearly and the version in `buildspec.json` must be adjusted to the actual OBS tag.
+Important: the GitHub Actions workflow downloads the official OBS plugin template during the run, overlays this plugin's files, computes the SHA256 hash for the configured OBS source archive, then builds and packages the Windows plugin. OBS publishes `32.1.2`; there is no `32.1.12` tag in the OBS repository.
 
 This project is written for OBS 30+ because it uses `obs_frontend_add_dock_by_id`.
 
