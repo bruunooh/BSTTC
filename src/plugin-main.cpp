@@ -72,10 +72,20 @@ HighlightStyle defaultHighlightStyle()
 	return {};
 }
 
+QString settingsFilePath()
+{
+	QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+	if (path.isEmpty())
+		path = QDir::tempPath();
+	path += "/BSTTC";
+	QDir().mkpath(path);
+	return path + "/settings.ini";
+}
+
 HighlightStyle loadHighlightStyle()
 {
 	HighlightStyle style = defaultHighlightStyle();
-	QSettings settings;
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
 	settings.beginGroup(kSettingsGroup);
 	settings.beginGroup("highlight");
 
@@ -107,7 +117,7 @@ HighlightStyle loadHighlightStyle()
 
 void saveHighlightStyle(const HighlightStyle &style)
 {
-	QSettings settings;
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
 	settings.beginGroup(kSettingsGroup);
 	settings.beginGroup("highlight");
 	settings.setValue("bold", style.bold);
@@ -122,6 +132,7 @@ void saveHighlightStyle(const HighlightStyle &style)
 	settings.setValue("outlinePixels", style.outlinePixels);
 	settings.endGroup();
 	settings.endGroup();
+	settings.sync();
 }
 
 QString cssColor(const QString &value, const QString &fallback)
@@ -650,7 +661,7 @@ QString obsTwitchLogin()
 
 QString configuredChannel(bool prompt)
 {
-	QSettings settings;
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
 	settings.beginGroup(kSettingsGroup);
 	QString channel = normalizedLogin(settings.value("channel").toString());
 	settings.endGroup();
@@ -670,6 +681,7 @@ QString configuredChannel(bool prompt)
 		settings.beginGroup(kSettingsGroup);
 		settings.setValue("channel", channel);
 		settings.endGroup();
+		settings.sync();
 	}
 
 	return channel;
@@ -890,7 +902,7 @@ void openChatDockCallback(void *)
 
 void setChannelCallback(void *)
 {
-	QSettings settings;
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
 	settings.beginGroup(kSettingsGroup);
 	const QString current = settings.value("channel").toString();
 	settings.endGroup();
@@ -904,6 +916,7 @@ void setChannelCallback(void *)
 	settings.beginGroup(kSettingsGroup);
 	settings.setValue("channel", channel);
 	settings.endGroup();
+	settings.sync();
 
 	if (dock) {
 		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
