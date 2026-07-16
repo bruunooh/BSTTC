@@ -5,13 +5,19 @@
 #include <QAbstractItemView>
 #include <QAbstractSocket>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QFormLayout>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -19,6 +25,7 @@
 #include <QSslSocket>
 #include <QTextDocument>
 #include <QVBoxLayout>
+#include <util/config-file.h>
 
 #include <algorithm>
 
@@ -111,9 +118,10 @@ public:
 		botLoginInput->setPlaceholderText("bot_login");
 
 		tokenInput = new QLineEdit(this);
-		tokenInput->setPlaceholderText("oauth:... mit chat:read");
+		tokenInput->setPlaceholderText("wird aus OBS Twitch-Login uebernommen");
 		tokenInput->setEchoMode(QLineEdit::Password);
 
+		useObsAccountButton = new QPushButton("OBS Twitch-Konto verwenden", this);
 		connectButton = new QPushButton("Verbinden", this);
 		disconnectButton = new QPushButton("Trennen", this);
 		disconnectButton->setEnabled(false);
@@ -141,6 +149,7 @@ public:
 		form->addRow("OAuth Token", tokenInput);
 
 		auto *buttons = new QHBoxLayout;
+		buttons->addWidget(useObsAccountButton);
 		buttons->addWidget(connectButton);
 		buttons->addWidget(disconnectButton);
 		buttons->addWidget(sampleButton);
@@ -155,6 +164,7 @@ public:
 		socket = new QSslSocket(this);
 
 		QObject::connect(connectButton, &QPushButton::clicked, this, [this]() { connectToTwitch(); });
+		QObject::connect(useObsAccountButton, &QPushButton::clicked, this, [this]() { loadObsTwitchAccount(true); });
 		QObject::connect(disconnectButton, &QPushButton::clicked, this, [this]() { disconnectFromTwitch(); });
 		QObject::connect(sampleButton, &QPushButton::clicked, this, [this]() { addSampleMessages(); });
 		QObject::connect(socket, &QSslSocket::encrypted, this, [this]() { authenticateAndJoin(); });
@@ -166,6 +176,7 @@ public:
 		});
 
 		loadSettings();
+		loadObsTwitchAccount(false);
 	}
 
 	~ChatDock() override
@@ -179,6 +190,7 @@ private:
 	QLineEdit *roomIdInput = nullptr;
 	QLineEdit *botLoginInput = nullptr;
 	QLineEdit *tokenInput = nullptr;
+	QPushButton *useObsAccountButton = nullptr;
 	QPushButton *connectButton = nullptr;
 	QPushButton *disconnectButton = nullptr;
 	QPushButton *sampleButton = nullptr;
@@ -210,6 +222,7 @@ private:
 
 	void setConnected(bool connected, const QString &message = QString())
 	{
+		useObsAccountButton->setEnabled(!connected);
 		connectButton->setEnabled(!connected);
 		disconnectButton->setEnabled(connected);
 		channelInput->setEnabled(!connected);
@@ -220,9 +233,106 @@ private:
 			statusLabel->setText(message);
 	}
 
+	QString configString(config_t *config, const char *section, const char *name) const
+	{
+		if (!config)
+			return {};
+
+		const char *value = config_get_string(config, section, name);
+		return value ? QString::fromUtf8(value) : QString();
+	}
+
+	QString twitchConfigValue(const char *name) const
+	{
+		const char *sections[] = {"Twitch", "Twitch - RTMPS", "Twitch VOD Track"};
+		config_t *configs[] = {
+			obs_frontend_get_user_config(),
+			obs_frontend_get_app_config(),
+			obs_frontend_get_profile_config(),
+		};
+
+		for (config_t *config : configs) {
+			for (const char *section : sections) {
+				const QString value = configString(config, section, name);
+				if (!value.isEmpty())
+					return value;
+			}
+		}
+
+		return {};
+	}
+
+	bool validateTwitchToken(const QString &token, QString &login, QString &userId, QString &errorMessage)
+	{
+		QString bearer = token.trimmed();
+		if (bearer.startsWith("oauth:", Qt::CaseInsensitive))
+			bearer.remove(0, 6);
+
+		QNetworkAccessManager manager;
+		QNetworkRequest request(QUrl("https://id.twitch.tv/oauth2/validate"));
+		request.setRawHeader("Authorization", ("OAuth " + bearer).toUtf8());
+
+		QNetworkReply *reply = manager.get(request);
+		QEventLoop loop;
+		QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+		loop.exec();
+
+		const QByteArray body = reply->readAll();
+		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		const auto networkError = reply->error();
+		const QString networkErrorText = reply->errorString();
+		reply->deleteLater();
+
+		if (networkError != QNetworkReply::NoError || status < 200 || status >= 300) {
+			errorMessage = QString("Twitch-Token konnte nicht validiert werden (%1).").arg(networkErrorText);
+			return false;
+		}
+
+		const QJsonDocument doc = QJsonDocument::fromJson(body);
+		const QJsonObject object = doc.object();
+		login = object.value("login").toString();
+		userId = object.value("user_id").toString();
+
+		if (login.isEmpty() || userId.isEmpty()) {
+			errorMessage = "Twitch-Antwort enthielt keinen Login oder keine User-ID.";
+			return false;
+		}
+
+		return true;
+	}
+
+	bool loadObsTwitchAccount(bool showStatus)
+	{
+		QString token = twitchConfigValue("Token");
+		if (token.isEmpty()) {
+			if (showStatus)
+				statusLabel->setText("OBS-Twitch-Token nicht gefunden. Bitte in OBS unter Stream mit Twitch verbinden.");
+			return false;
+		}
+
+		QString login = twitchConfigValue("Name");
+		QString userId;
+		QString errorMessage;
+		if (!validateTwitchToken(token, login, userId, errorMessage)) {
+			if (showStatus)
+				statusLabel->setText(errorMessage + " Bitte Twitch in OBS neu verbinden.");
+			return false;
+		}
+
+		channelInput->setText(login);
+		roomIdInput->setText(userId);
+		botLoginInput->setText(login);
+		tokenInput->setText(token);
+		if (showStatus)
+			statusLabel->setText("OBS-Twitch-Konto uebernommen: " + login);
+		return true;
+	}
+
 	void connectToTwitch()
 	{
 		saveSettings();
+		if (tokenInput->text().trimmed().isEmpty())
+			loadObsTwitchAccount(false);
 
 		const QString channel = normalizedLogin(channelInput->text());
 		const QString roomId = roomIdInput->text().trimmed();
@@ -230,7 +340,7 @@ private:
 		QString token = tokenInput->text().trimmed();
 
 		if (channel.isEmpty() || roomId.isEmpty() || login.isEmpty() || token.isEmpty()) {
-			statusLabel->setText("Bitte Kanal, eigene Channel-ID, Bot Login und OAuth Token eintragen.");
+			statusLabel->setText("OBS-Twitch-Konto konnte nicht uebernommen werden. Bitte in OBS mit Twitch verbinden.");
 			return;
 		}
 
