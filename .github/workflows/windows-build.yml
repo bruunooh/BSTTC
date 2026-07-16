@@ -1,0 +1,74 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: OBS 32.1.12 Windows x64
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout OBS plugin template
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: master
+          path: .
+
+      - name: Checkout BSTTC sources
+        uses: actions/checkout@v4
+        with:
+          path: bsttc-source
+
+      - name: Overlay BSTTC plugin files
+        run: |
+          Copy-Item -Force bsttc-source\CMakeLists.txt CMakeLists.txt
+          Copy-Item -Force bsttc-source\buildspec.json buildspec.json
+          Remove-Item -Recurse -Force src
+          Copy-Item -Recurse -Force bsttc-source\src src
+          Remove-Item -Recurse -Force data -ErrorAction SilentlyContinue
+          Copy-Item -Recurse -Force bsttc-source\data data
+
+      - name: Fill OBS source archive hash
+        run: |
+          $BuildSpec = Get-Content -Path buildspec.json -Raw | ConvertFrom-Json
+          $Version = $BuildSpec.dependencies.'obs-studio'.version
+          $ArchiveUrl = "$($BuildSpec.dependencies.'obs-studio'.baseUrl)/$Version.zip"
+          $ArchivePath = Join-Path $env:RUNNER_TEMP "obs-studio-$Version.zip"
+
+          Invoke-WebRequest -Uri $ArchiveUrl -OutFile $ArchivePath
+          $Hash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $BuildSpec.dependencies.'obs-studio'.hashes.'windows-x64' = $Hash
+          $BuildSpec | ConvertTo-Json -Depth 20 | Set-Content -Path buildspec.json -Encoding utf8
+
+      - name: Build plugin
+        uses: ./.github/actions/build-plugin
+        with:
+          target: x64
+          config: RelWithDebInfo
+
+      - name: Package plugin
+        uses: ./.github/actions/package-plugin
+        with:
+          target: x64
+          config: RelWithDebInfo
+          package: true
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: bsttc-obs-32.1.12-windows-x64
+          path: release/bsttc-0.1.0-windows-x64*.*

@@ -1,0 +1,10 @@
+/.vs/
+/build*/
+/release/
+/.cache/
+*.user
+*.suo
+*.zip
+*.7z
+*.dll
+*.pdb
