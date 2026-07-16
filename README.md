@@ -18,6 +18,8 @@ Open `Tools` -> `BSTTC` if the dock is not already visible. The first run asks f
 
 Use `Tools` -> `BSTTC Kanal festlegen` to change the channel.
 
+Use `Tools` -> `BSTTC Hervorhebung` to configure how messages from your channel are highlighted. Current options are bold, italic, font size, text color, background color, and text outline.
+
 Use `Tools` -> `BSTTC Test-Hervorhebung` to bold the latest visible chat line. This verifies the WebView2/CSS injection without requiring an active Shared Chat session.
 
 To test the real Shared Chat logic, start a Stream Together session with Shared Chat enabled and send messages from both participating channels. Messages that originate from the channel shown in this dock should be bold; messages that originate from the other shared channel should stay normal.
