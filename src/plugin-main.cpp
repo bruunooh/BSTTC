@@ -4,8 +4,10 @@
 #include <QApplication>
 #include <QDir>
 #include <QInputDialog>
+#include <QLineEdit>
 #include <QResizeEvent>
 #include <QSettings>
+#include <QShowEvent>
 #include <QStandardPaths>
 #include <QString>
 #include <QTimer>
@@ -13,11 +15,9 @@
 #include <util/config-file.h>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <Windows.h>
-#include <WebView2.h>
+#include <windows.h>
 #include <wrl.h>
+#include <WebView2.h>
 #endif
 
 #include <string>
