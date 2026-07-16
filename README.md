@@ -5,8 +5,8 @@ Native OBS plugin prototype. It adds a real OBS dock that renders Twitch's own w
 ## What it does
 
 - Adds a real OBS dock.
-- Renders Twitch's native popout web chat instead of recreating the chat UI.
-- Uses OBS' browser cookie/session flow, so Twitch login happens in the Twitch page itself.
+- Renders Twitch's native popout web chat through Microsoft WebView2 instead of recreating the chat UI.
+- Uses Twitch's own login flow in the dock when Twitch asks you to sign in.
 - Injects a small startup script that watches Twitch chat WebSocket messages.
 - Highlights Shared Chat messages whose `source-room-id` equals the chat room's `room-id`.
 
@@ -15,6 +15,8 @@ Twitch documents that Shared Chat messages contain `source-room-id`; that value 
 ## Usage
 
 Open `Tools` -> `BSTTC Twitch Chat` if the dock is not already visible. The first run asks for the Twitch channel name unless it can read the connected Twitch channel name from OBS settings.
+
+Use `Tools` -> `BSTTC Kanal festlegen` to change the channel.
 
 ## Repository
 
@@ -53,6 +55,7 @@ After extraction, these files should exist:
 
 ```text
 C:\Program Files\obs-studio\obs-plugins\64bit\bsttc.dll
+C:\Program Files\obs-studio\obs-plugins\64bit\WebView2Loader.dll
 C:\Program Files\obs-studio\data\obs-plugins\bsttc\locale\en-US.ini
 ```
 
