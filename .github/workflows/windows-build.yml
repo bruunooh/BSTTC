@@ -54,6 +54,11 @@ jobs:
           $BuildSpec.dependencies.'obs-studio'.hashes.'windows-x64' = $Hash
           $BuildSpec | ConvertTo-Json -Depth 20 | Set-Content -Path buildspec.json -Encoding utf8
 
+      - name: Locate OBS frontend headers
+        run: |
+          Get-ChildItem -Recurse -Filter browser-panel.hpp -ErrorAction SilentlyContinue |
+            Select-Object -First 20 FullName
+
       - name: Build plugin
         uses: ./.github/actions/build-plugin
         with:
