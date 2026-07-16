@@ -1,26 +1,20 @@
 # BSTTC - Better Stream Together Twitch Chat-Plugin for OBS
 
-Native OBS plugin prototype. It adds a real OBS dock and connects to Twitch IRC over TLS. It is not a browser source.
+Native OBS plugin prototype. It adds a real OBS dock that renders Twitch's own web chat. It is not an OBS browser source.
 
 ## What it does
 
-- Reads Twitch chat through IRC.
-- Tries to reuse the Twitch account already connected in OBS.
-- Requests Twitch `tags` and `commands` metadata.
-- Parses Shared Chat tags, especially `source-room-id`.
-- Shows messages from your own Twitch channel in bold.
+- Adds a real OBS dock.
+- Renders Twitch's native popout web chat instead of recreating the chat UI.
+- Uses OBS' browser cookie/session flow, so Twitch login happens in the Twitch page itself.
+- Injects a small startup script that watches Twitch chat WebSocket messages.
+- Highlights Shared Chat messages whose `source-room-id` equals the chat room's `room-id`.
 
 Twitch documents that Shared Chat messages contain `source-room-id`; that value identifies the channel where the message originally came from. If `source-room-id` equals your Twitch channel ID, the plugin highlights the message.
 
-## Fields in the dock
+## Usage
 
-- `OBS Twitch-Konto verwenden`: reads the Twitch login/token from OBS and validates it with Twitch.
-- `Kanal`: the chat room to join. Usually filled from OBS automatically.
-- `Eigene Channel-ID`: your numeric Twitch broadcaster/channel ID. Usually filled from Twitch token validation.
-- `Bot Login`: the Twitch account used for IRC. Usually your OBS Twitch account.
-- `OAuth Token`: normally filled from OBS. Manual fallback only.
-
-The token is intentionally not saved by this prototype.
+Open `Tools` -> `BSTTC Twitch Chat` if the dock is not already visible. The first run asks for the Twitch channel name unless it can read the connected Twitch channel name from OBS settings.
 
 ## Repository
 
