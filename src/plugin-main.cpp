@@ -46,11 +46,22 @@ public:
 #endif
 	}
 
+	void setChannelName(const QString &channelName)
+	{
+		channel = channelName;
+#ifdef _WIN32
+		if (webview) {
+			const std::wstring url = chatUrl();
+			webview->Navigate(url.c_str());
+		}
+#endif
+	}
+
 protected:
 	void showEvent(QShowEvent *event) override
 	{
 		QWidget::showEvent(event);
-		initialize();
+		QTimer::singleShot(0, this, [this]() { initialize(); });
 	}
 
 	void resizeEvent(QResizeEvent *event) override
@@ -234,7 +245,13 @@ private:
 			return;
 
 		initializing = true;
-		CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+		const HRESULT coInitResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+		if (FAILED(coInitResult) && coInitResult != RPC_E_CHANGED_MODE) {
+			initializing = false;
+			blog(LOG_WARNING, "[bsttc] COM initialization failed: 0x%08lx",
+			     static_cast<unsigned long>(coInitResult));
+			return;
+		}
 
 		const std::wstring userData = webviewUserDataFolder();
 		HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
@@ -243,7 +260,8 @@ private:
 				[this](HRESULT result, ICoreWebView2Environment *createdEnvironment) -> HRESULT {
 					if (FAILED(result) || !createdEnvironment) {
 						initializing = false;
-						blog(LOG_WARNING, "[bsttc] WebView2 environment creation failed: 0x%08lx", result);
+						blog(LOG_WARNING, "[bsttc] WebView2 environment creation failed: 0x%08lx",
+						     static_cast<unsigned long>(result));
 						return S_OK;
 					}
 
@@ -256,7 +274,7 @@ private:
 								if (FAILED(controllerResult) || !createdController) {
 									initializing = false;
 									blog(LOG_WARNING, "[bsttc] WebView2 controller creation failed: 0x%08lx",
-									     controllerResult);
+									     static_cast<unsigned long>(controllerResult));
 									return S_OK;
 								}
 
@@ -283,7 +301,7 @@ private:
 
 		if (FAILED(hr)) {
 			initializing = false;
-			blog(LOG_WARNING, "[bsttc] WebView2 startup failed: 0x%08lx", hr);
+			blog(LOG_WARNING, "[bsttc] WebView2 startup failed: 0x%08lx", static_cast<unsigned long>(hr));
 		}
 #endif
 	}
@@ -387,6 +405,10 @@ bool openChatDock(bool prompt)
 	dock->setObjectName(kDockId);
 	dock->resize(340, 620);
 	dock->setWindowTitle("BSTTC Twitch Chat");
+	QObject::connect(dock, &QObject::destroyed, [](QObject *object) {
+		if (object == dock)
+			dock = nullptr;
+	});
 
 	if (!obs_frontend_add_dock_by_id(kDockId, "BSTTC Twitch Chat", dock)) {
 		delete dock;
@@ -422,10 +444,12 @@ void setChannelCallback(void *)
 	settings.endGroup();
 
 	if (dock) {
-		obs_frontend_remove_dock(kDockId);
-		delete dock;
-		dock = nullptr;
+		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
+		dock->show();
+		dock->raise();
+		return;
 	}
+
 	openChatDock(false);
 }
 } // namespace
@@ -438,7 +462,6 @@ bool obs_module_load(void)
 #else
 	obs_frontend_add_tools_menu_item("BSTTC Twitch Chat", openChatDockCallback, nullptr);
 	obs_frontend_add_tools_menu_item("BSTTC Kanal festlegen", setChannelCallback, nullptr);
-	openChatDock(false);
 	blog(LOG_INFO, "[bsttc] loaded");
 	return true;
 #endif
@@ -446,8 +469,8 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
-	obs_frontend_remove_dock(kDockId);
-	delete dock;
+	if (dock)
+		obs_frontend_remove_dock(kDockId);
 	dock = nullptr;
 	blog(LOG_INFO, "[bsttc] unloaded");
 }
