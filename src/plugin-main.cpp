@@ -2,16 +2,28 @@
 #include <obs-frontend-api.h>
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QColor>
+#include <QColorDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QShowEvent>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QWidget>
+#include <QtGlobal>
 #include <util/config-file.h>
 
 #ifdef _WIN32
@@ -29,6 +41,144 @@ namespace {
 constexpr auto *kDockId = "bsttc_twitch_chat";
 constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
+constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
+
+struct HighlightStyle {
+	bool bold = true;
+	bool italic = false;
+	int fontSizePercent = 100;
+	bool useTextColor = false;
+	QString textColor = "#ffffff";
+	bool useBackgroundColor = false;
+	QString backgroundColor = "#9147ff";
+	bool useOutline = false;
+	QString outlineColor = "#000000";
+	int outlinePixels = 1;
+};
+
+bool validColor(const QString &value)
+{
+	return QColor(value).isValid();
+}
+
+HighlightStyle defaultHighlightStyle()
+{
+	return {};
+}
+
+HighlightStyle loadHighlightStyle()
+{
+	HighlightStyle style = defaultHighlightStyle();
+	QSettings settings;
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("highlight");
+
+	style.bold = settings.value("bold", style.bold).toBool();
+	style.italic = settings.value("italic", style.italic).toBool();
+	style.fontSizePercent = settings.value("fontSizePercent", style.fontSizePercent).toInt();
+	style.fontSizePercent = qBound(80, style.fontSizePercent, 180);
+	style.useTextColor = settings.value("useTextColor", style.useTextColor).toBool();
+	style.textColor = settings.value("textColor", style.textColor).toString();
+	style.useBackgroundColor = settings.value("useBackgroundColor", style.useBackgroundColor).toBool();
+	style.backgroundColor = settings.value("backgroundColor", style.backgroundColor).toString();
+	style.useOutline = settings.value("useOutline", style.useOutline).toBool();
+	style.outlineColor = settings.value("outlineColor", style.outlineColor).toString();
+	style.outlinePixels = settings.value("outlinePixels", style.outlinePixels).toInt();
+	style.outlinePixels = qBound(1, style.outlinePixels, 4);
+
+	settings.endGroup();
+	settings.endGroup();
+
+	if (!validColor(style.textColor))
+		style.textColor = "#ffffff";
+	if (!validColor(style.backgroundColor))
+		style.backgroundColor = "#9147ff";
+	if (!validColor(style.outlineColor))
+		style.outlineColor = "#000000";
+
+	return style;
+}
+
+void saveHighlightStyle(const HighlightStyle &style)
+{
+	QSettings settings;
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("highlight");
+	settings.setValue("bold", style.bold);
+	settings.setValue("italic", style.italic);
+	settings.setValue("fontSizePercent", style.fontSizePercent);
+	settings.setValue("useTextColor", style.useTextColor);
+	settings.setValue("textColor", style.textColor);
+	settings.setValue("useBackgroundColor", style.useBackgroundColor);
+	settings.setValue("backgroundColor", style.backgroundColor);
+	settings.setValue("useOutline", style.useOutline);
+	settings.setValue("outlineColor", style.outlineColor);
+	settings.setValue("outlinePixels", style.outlinePixels);
+	settings.endGroup();
+	settings.endGroup();
+}
+
+QString cssColor(const QString &value, const QString &fallback)
+{
+	const QColor color(value);
+	return color.isValid() ? color.name(QColor::HexRgb) : fallback;
+}
+
+QString outlineShadowCss(int pixels, const QString &color)
+{
+	const QString px = QString::number(pixels);
+	const QStringList shadows = {
+		"-" + px + "px 0 0 " + color,
+		px + "px 0 0 " + color,
+		"0 -" + px + "px 0 " + color,
+		"0 " + px + "px 0 " + color,
+		"-" + px + "px -" + px + "px 0 " + color,
+		px + "px -" + px + "px 0 " + color,
+		"-" + px + "px " + px + "px 0 " + color,
+		px + "px " + px + "px 0 " + color,
+	};
+	return shadows.join(", ");
+}
+
+QString highlightCss(const HighlightStyle &style)
+{
+	QString lineRules;
+	QString textRules;
+
+	if (style.useBackgroundColor) {
+		lineRules += QStringLiteral("background-color: %1 !important;\n")
+				     .arg(cssColor(style.backgroundColor, "#9147ff"));
+		lineRules += QStringLiteral("border-radius: 4px !important;\n");
+	}
+
+	if (style.bold)
+		textRules += QStringLiteral("font-weight: 800 !important;\n");
+	if (style.italic)
+		textRules += QStringLiteral("font-style: italic !important;\n");
+	if (style.fontSizePercent != 100)
+		textRules += QStringLiteral("font-size: ") + QString::number(style.fontSizePercent) +
+			     QStringLiteral("% !important;\n");
+	if (style.useTextColor)
+		textRules += QStringLiteral("color: %1 !important;\n").arg(cssColor(style.textColor, "#ffffff"));
+	if (style.useOutline) {
+		const QString color = cssColor(style.outlineColor, "#000000");
+		textRules += QStringLiteral("text-shadow: %1 !important;\n").arg(outlineShadowCss(style.outlinePixels, color));
+	}
+
+	if (lineRules.isEmpty() && textRules.isEmpty())
+		textRules = QStringLiteral("font-weight: inherit !important;\n");
+
+	return QStringLiteral(".%1 {\n%2}\n.%1,\n.%1 * {\n%3}\n")
+		.arg(QString::fromUtf8(kHighlightClass), lineRules, textRules);
+}
+
+QString jsTemplateLiteral(QString value)
+{
+	value.replace("\\", "\\\\");
+	value.replace("`", "\\`");
+	value.replace("${", "\\${");
+	return value;
+}
 
 class WebViewChatWidget final : public QWidget {
 public:
@@ -58,6 +208,30 @@ public:
 #endif
 	}
 
+	void applyHighlightStyle()
+	{
+#ifdef _WIN32
+		if (!webview)
+			return;
+
+		const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
+		const QString script = QString::fromUtf8(R"JS(
+(() => {
+  let style = document.getElementById('%1');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = '%1';
+    document.documentElement.appendChild(style);
+  }
+  style.textContent = `%2`;
+})();
+)JS")
+					       .arg(QString::fromUtf8(kStyleElementId), css);
+		const std::wstring wideScript = script.toStdWString();
+		webview->ExecuteScript(wideScript.c_str(), nullptr);
+#endif
+	}
+
 	void testHighlight(int remainingAttempts = 10)
 	{
 #ifdef _WIN32
@@ -67,21 +241,17 @@ public:
 			return;
 		}
 
+		const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
 		const QString script = QString::fromUtf8(R"JS(
 (() => {
   const HIGHLIGHT_CLASS = '%1';
-  let style = document.getElementById('bsttc-test-highlight-style');
+  let style = document.getElementById('%2');
   if (!style) {
     style = document.createElement('style');
-    style.id = 'bsttc-test-highlight-style';
-    style.textContent = `
-      .${HIGHLIGHT_CLASS},
-      .${HIGHLIGHT_CLASS} * {
-        font-weight: 800 !important;
-      }
-    `;
+    style.id = '%2';
     document.documentElement.appendChild(style);
   }
+  style.textContent = `%3`;
 
   const lines = Array.from(document.querySelectorAll('[data-a-target="chat-line-message"]'));
   const line = lines.at(-1);
@@ -103,7 +273,7 @@ public:
   return 'no-lines';
 })();
 )JS")
-					       .arg(QString::fromUtf8(kHighlightClass));
+					       .arg(QString::fromUtf8(kHighlightClass), QString::fromUtf8(kStyleElementId), css);
 		const std::wstring wideScript = script.toStdWString();
 		webview->ExecuteScript(wideScript.c_str(), nullptr);
 #endif
@@ -151,24 +321,22 @@ private:
 
 	std::wstring startupScript() const
 	{
+		const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
 		const char *script = R"JS(
 (() => {
-  const STYLE_ID = 'bsttc-shared-chat-style';
-  const HIGHLIGHT_CLASS = '%1';
+  const STYLE_ID = '%1';
+  const HIGHLIGHT_CLASS = '%2';
   const pending = [];
   const maxPending = 120;
 
   function installStyle() {
-    if (document.getElementById(STYLE_ID)) return;
-    const style = document.createElement('style');
-    style.id = STYLE_ID;
-    style.textContent = `
-      .${HIGHLIGHT_CLASS},
-      .${HIGHLIGHT_CLASS} * {
-        font-weight: 800 !important;
-      }
-    `;
-    document.documentElement.appendChild(style);
+    let style = document.getElementById(STYLE_ID);
+    if (!style) {
+      style = document.createElement('style');
+      style.id = STYLE_ID;
+      document.documentElement.appendChild(style);
+    }
+    style.textContent = `%3`;
   }
 
   function unescapeTagValue(value) {
@@ -287,7 +455,9 @@ private:
   }
 })();
 )JS";
-		return QString::fromUtf8(script).arg(QString::fromUtf8(kHighlightClass)).toStdWString();
+		return QString::fromUtf8(script)
+			.arg(QString::fromUtf8(kStyleElementId), QString::fromUtf8(kHighlightClass), css)
+			.toStdWString();
 	}
 
 	void initialize()
@@ -436,6 +606,128 @@ QString configuredChannel(bool prompt)
 	return channel;
 }
 
+void updateColorButton(QPushButton *button, const QColor &color)
+{
+	const QString background = color.name(QColor::HexRgb);
+	const QString foreground = color.lightness() < 128 ? "#ffffff" : "#000000";
+	button->setText(background);
+	button->setStyleSheet(QStringLiteral("QPushButton { background-color: %1; color: %2; }").arg(background, foreground));
+}
+
+bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
+{
+	QDialog dialog(parent);
+	dialog.setWindowTitle("BSTTC Hervorhebung");
+
+	auto *layout = new QFormLayout(&dialog);
+
+	auto *boldCheck = new QCheckBox("Fett", &dialog);
+	boldCheck->setChecked(style.bold);
+	layout->addRow("Schrift", boldCheck);
+
+	auto *italicCheck = new QCheckBox("Kursiv", &dialog);
+	italicCheck->setChecked(style.italic);
+	layout->addRow("", italicCheck);
+
+	auto *fontSizeSpin = new QSpinBox(&dialog);
+	fontSizeSpin->setRange(80, 180);
+	fontSizeSpin->setSuffix(" %");
+	fontSizeSpin->setValue(style.fontSizePercent);
+	layout->addRow("Schriftgröße", fontSizeSpin);
+
+	auto *textColorCheck = new QCheckBox("Aktiv", &dialog);
+	textColorCheck->setChecked(style.useTextColor);
+	auto *textColorButton = new QPushButton(&dialog);
+	QColor textColor(style.textColor);
+	updateColorButton(textColorButton, textColor);
+	textColorButton->setEnabled(textColorCheck->isChecked());
+	auto *textColorRow = new QWidget(&dialog);
+	auto *textColorLayout = new QHBoxLayout(textColorRow);
+	textColorLayout->setContentsMargins(0, 0, 0, 0);
+	textColorLayout->addWidget(textColorCheck);
+	textColorLayout->addWidget(textColorButton);
+	layout->addRow("Textfarbe", textColorRow);
+
+	auto *backgroundColorCheck = new QCheckBox("Aktiv", &dialog);
+	backgroundColorCheck->setChecked(style.useBackgroundColor);
+	auto *backgroundColorButton = new QPushButton(&dialog);
+	QColor backgroundColor(style.backgroundColor);
+	updateColorButton(backgroundColorButton, backgroundColor);
+	backgroundColorButton->setEnabled(backgroundColorCheck->isChecked());
+	auto *backgroundColorRow = new QWidget(&dialog);
+	auto *backgroundColorLayout = new QHBoxLayout(backgroundColorRow);
+	backgroundColorLayout->setContentsMargins(0, 0, 0, 0);
+	backgroundColorLayout->addWidget(backgroundColorCheck);
+	backgroundColorLayout->addWidget(backgroundColorButton);
+	layout->addRow("Hintergrund", backgroundColorRow);
+
+	auto *outlineCheck = new QCheckBox("Aktiv", &dialog);
+	outlineCheck->setChecked(style.useOutline);
+	auto *outlineColorButton = new QPushButton(&dialog);
+	QColor outlineColor(style.outlineColor);
+	updateColorButton(outlineColorButton, outlineColor);
+	outlineColorButton->setEnabled(outlineCheck->isChecked());
+	auto *outlineSizeSpin = new QSpinBox(&dialog);
+	outlineSizeSpin->setRange(1, 4);
+	outlineSizeSpin->setSuffix(" px");
+	outlineSizeSpin->setValue(style.outlinePixels);
+	outlineSizeSpin->setEnabled(outlineCheck->isChecked());
+	auto *outlineRow = new QWidget(&dialog);
+	auto *outlineLayout = new QHBoxLayout(outlineRow);
+	outlineLayout->setContentsMargins(0, 0, 0, 0);
+	outlineLayout->addWidget(outlineCheck);
+	outlineLayout->addWidget(outlineColorButton);
+	outlineLayout->addWidget(outlineSizeSpin);
+	layout->addRow("Outline", outlineRow);
+
+	QObject::connect(textColorCheck, &QCheckBox::toggled, textColorButton, &QWidget::setEnabled);
+	QObject::connect(backgroundColorCheck, &QCheckBox::toggled, backgroundColorButton, &QWidget::setEnabled);
+	QObject::connect(outlineCheck, &QCheckBox::toggled, outlineColorButton, &QWidget::setEnabled);
+	QObject::connect(outlineCheck, &QCheckBox::toggled, outlineSizeSpin, &QWidget::setEnabled);
+
+	QObject::connect(textColorButton, &QPushButton::clicked, [&]() {
+		const QColor picked = QColorDialog::getColor(textColor, &dialog, "BSTTC Textfarbe");
+		if (picked.isValid()) {
+			textColor = picked;
+			updateColorButton(textColorButton, textColor);
+		}
+	});
+	QObject::connect(backgroundColorButton, &QPushButton::clicked, [&]() {
+		const QColor picked = QColorDialog::getColor(backgroundColor, &dialog, "BSTTC Hintergrundfarbe");
+		if (picked.isValid()) {
+			backgroundColor = picked;
+			updateColorButton(backgroundColorButton, backgroundColor);
+		}
+	});
+	QObject::connect(outlineColorButton, &QPushButton::clicked, [&]() {
+		const QColor picked = QColorDialog::getColor(outlineColor, &dialog, "BSTTC Outline-Farbe");
+		if (picked.isValid()) {
+			outlineColor = picked;
+			updateColorButton(outlineColorButton, outlineColor);
+		}
+	});
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addRow(buttons);
+
+	if (dialog.exec() != QDialog::Accepted)
+		return false;
+
+	style.bold = boldCheck->isChecked();
+	style.italic = italicCheck->isChecked();
+	style.fontSizePercent = fontSizeSpin->value();
+	style.useTextColor = textColorCheck->isChecked();
+	style.textColor = textColor.name(QColor::HexRgb);
+	style.useBackgroundColor = backgroundColorCheck->isChecked();
+	style.backgroundColor = backgroundColor.name(QColor::HexRgb);
+	style.useOutline = outlineCheck->isChecked();
+	style.outlineColor = outlineColor.name(QColor::HexRgb);
+	style.outlinePixels = outlineSizeSpin->value();
+	return true;
+}
+
 bool openChatDock(bool prompt)
 {
 	if (!QApplication::instance()) {
@@ -512,6 +804,19 @@ void testHighlightCallback(void *)
 
 	static_cast<WebViewChatWidget *>(dock)->testHighlight();
 }
+
+void highlightSettingsCallback(void *)
+{
+	HighlightStyle style = loadHighlightStyle();
+	QWidget *parent = dock ? dock : QApplication::activeWindow();
+	if (!editHighlightStyle(parent, style))
+		return;
+
+	saveHighlightStyle(style);
+
+	if (dock)
+		static_cast<WebViewChatWidget *>(dock)->applyHighlightStyle();
+}
 } // namespace
 
 bool obs_module_load(void)
@@ -522,6 +827,7 @@ bool obs_module_load(void)
 #else
 	obs_frontend_add_tools_menu_item("BSTTC", openChatDockCallback, nullptr);
 	obs_frontend_add_tools_menu_item("BSTTC Kanal festlegen", setChannelCallback, nullptr);
+	obs_frontend_add_tools_menu_item("BSTTC Hervorhebung", highlightSettingsCallback, nullptr);
 	obs_frontend_add_tools_menu_item("BSTTC Test-Hervorhebung", testHighlightCallback, nullptr);
 	blog(LOG_INFO, "[bsttc] loaded");
 	return true;
