@@ -54,16 +54,22 @@ jobs:
           $BuildSpec.dependencies.'obs-studio'.hashes.'windows-x64' = $Hash
           $BuildSpec | ConvertTo-Json -Depth 20 | Set-Content -Path buildspec.json -Encoding utf8
 
-      - name: Locate OBS frontend headers
+      - name: Install WebView2 SDK
         run: |
-          Get-ChildItem -Recurse -Filter browser-panel.hpp -ErrorAction SilentlyContinue |
-            Select-Object -First 20 FullName
+          nuget install Microsoft.Web.WebView2 -Version 1.0.3537.50 -OutputDirectory .deps\webview2
+          $Package = Get-ChildItem .deps\webview2 -Directory -Filter 'Microsoft.Web.WebView2.*' | Select-Object -First 1
+          if (-not $Package) {
+            throw "Microsoft.Web.WebView2 package was not installed"
+          }
+          "WEBVIEW2_SDK_DIR=$($Package.FullName)" >> $env:GITHUB_ENV
 
       - name: Build plugin
         uses: ./.github/actions/build-plugin
         with:
           target: x64
           config: RelWithDebInfo
+        env:
+          CMAKE_ARGS: "-DWEBVIEW2_SDK_DIR=${{ env.WEBVIEW2_SDK_DIR }}"
 
       - name: Package plugin
         uses: ./.github/actions/package-plugin
@@ -88,6 +94,7 @@ jobs:
             "$InstallPath\data\obs-plugins\bsttc\locale" | Out-Null
 
           Copy-Item -Force "$ExtractPath\bsttc\bin\64bit\bsttc.dll" "$InstallPath\obs-plugins\64bit\bsttc.dll"
+          Copy-Item -Force "$env:WEBVIEW2_SDK_DIR\runtimes\win-x64\native\WebView2Loader.dll" "$InstallPath\obs-plugins\64bit\WebView2Loader.dll"
           Copy-Item -Force "$ExtractPath\bsttc\data\locale\en-US.ini" "$InstallPath\data\obs-plugins\bsttc\locale\en-US.ini"
 
           Compress-Archive -Force -Path "$InstallPath\*" -DestinationPath "release\BSTTC-OBS-manual-install-0.1.0.zip"
