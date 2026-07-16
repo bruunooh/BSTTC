@@ -5,6 +5,7 @@ Native OBS plugin prototype. It adds a real OBS dock and connects to Twitch IRC 
 ## What it does
 
 - Reads Twitch chat through IRC.
+- Tries to reuse the Twitch account already connected in OBS.
 - Requests Twitch `tags` and `commands` metadata.
 - Parses Shared Chat tags, especially `source-room-id`.
 - Shows messages from your own Twitch channel in bold.
@@ -13,10 +14,11 @@ Twitch documents that Shared Chat messages contain `source-room-id`; that value 
 
 ## Fields in the dock
 
-- `Kanal`: the chat room to join, for example `yourchannel`.
-- `Eigene Channel-ID`: your numeric Twitch broadcaster/channel ID.
-- `Bot Login`: the Twitch account used for the token.
-- `OAuth Token`: a user access token with `chat:read`.
+- `OBS Twitch-Konto verwenden`: reads the Twitch login/token from OBS and validates it with Twitch.
+- `Kanal`: the chat room to join. Usually filled from OBS automatically.
+- `Eigene Channel-ID`: your numeric Twitch broadcaster/channel ID. Usually filled from Twitch token validation.
+- `Bot Login`: the Twitch account used for IRC. Usually your OBS Twitch account.
+- `OAuth Token`: normally filled from OBS. Manual fallback only.
 
 The token is intentionally not saved by this prototype.
 
