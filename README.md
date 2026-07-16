@@ -14,7 +14,7 @@ Twitch documents that Shared Chat messages contain `source-room-id`; that value 
 
 ## Usage
 
-Open `Tools` -> `BSTTC Chat` if the dock is not already visible. The first run asks for the Twitch channel name unless it can read the connected Twitch channel name from OBS settings.
+Open `Tools` -> `BSTTC` if the dock is not already visible. The first run asks for the Twitch channel name unless it can read the connected Twitch channel name from OBS settings.
 
 Use `Tools` -> `BSTTC Kanal festlegen` to change the channel.
 
