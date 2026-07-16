@@ -8,15 +8,21 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFont>
 #include <QFormLayout>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSettings>
 #include <QShowEvent>
+#include <QSizePolicy>
+#include <QSlider>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QString>
@@ -179,6 +185,69 @@ QString jsTemplateLiteral(QString value)
 	value.replace("${", "\\${");
 	return value;
 }
+
+class HighlightPreview final : public QWidget {
+public:
+	explicit HighlightPreview(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setMinimumHeight(76);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	}
+
+	void setHighlightStyle(const HighlightStyle &newStyle)
+	{
+		style = newStyle;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter painter(this);
+		painter.setRenderHint(QPainter::Antialiasing);
+
+		const QRectF outer = rect().adjusted(0, 0, -1, -1);
+		painter.setPen(QColor("#3a3a3d"));
+		painter.setBrush(QColor("#0e0e10"));
+		painter.drawRoundedRect(outer, 6, 6);
+
+		const QRectF lineRect = outer.adjusted(10, 12, -10, -12);
+		if (style.useBackgroundColor) {
+			painter.setPen(Qt::NoPen);
+			painter.setBrush(QColor(cssColor(style.backgroundColor, "#9147ff")));
+			painter.drawRoundedRect(lineRect, 4, 4);
+		}
+
+		QFont previewFont = font();
+		const qreal baseSize = previewFont.pointSizeF() > 0 ? previewFont.pointSizeF() : 10.0;
+		previewFont.setPointSizeF(baseSize * style.fontSizePercent / 100.0);
+		previewFont.setBold(style.bold);
+		previewFont.setItalic(style.italic);
+		painter.setFont(previewFont);
+
+		const QFontMetrics metrics(previewFont);
+		const QString sample = metrics.elidedText("bruunooh: Das ist eine hervorgehobene Nachricht", Qt::ElideRight,
+						       static_cast<int>(lineRect.width() - 18));
+		const QPointF textPos(lineRect.left() + 9,
+				      lineRect.center().y() + (metrics.ascent() - metrics.descent()) / 2.0);
+		const QColor textColor = style.useTextColor ? QColor(cssColor(style.textColor, "#ffffff")) : QColor("#efeff1");
+
+		QPainterPath textPath;
+		textPath.addText(textPos, previewFont, sample);
+
+		if (style.useOutline) {
+			QPen outlinePen(QColor(cssColor(style.outlineColor, "#000000")));
+			outlinePen.setWidth(style.outlinePixels * 2);
+			outlinePen.setJoinStyle(Qt::RoundJoin);
+			painter.strokePath(textPath, outlinePen);
+		}
+
+		painter.fillPath(textPath, textColor);
+	}
+
+private:
+	HighlightStyle style;
+};
 
 class WebViewChatWidget final : public QWidget {
 public:
@@ -621,19 +690,43 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 
 	auto *layout = new QFormLayout(&dialog);
 
-	auto *boldCheck = new QCheckBox("Fett", &dialog);
-	boldCheck->setChecked(style.bold);
-	layout->addRow("Schrift", boldCheck);
+	auto *formatRow = new QWidget(&dialog);
+	auto *formatLayout = new QHBoxLayout(formatRow);
+	formatLayout->setContentsMargins(0, 0, 0, 0);
+	auto *boldButton = new QPushButton("B", &dialog);
+	boldButton->setCheckable(true);
+	boldButton->setChecked(style.bold);
+	boldButton->setFixedWidth(36);
+	QFont boldFont = boldButton->font();
+	boldFont.setBold(true);
+	boldButton->setFont(boldFont);
+	auto *italicButton = new QPushButton("I", &dialog);
+	italicButton->setCheckable(true);
+	italicButton->setChecked(style.italic);
+	italicButton->setFixedWidth(36);
+	QFont italicFont = italicButton->font();
+	italicFont.setItalic(true);
+	italicButton->setFont(italicFont);
+	formatLayout->addWidget(boldButton);
+	formatLayout->addWidget(italicButton);
+	formatLayout->addStretch();
+	layout->addRow("Schrift", formatRow);
 
-	auto *italicCheck = new QCheckBox("Kursiv", &dialog);
-	italicCheck->setChecked(style.italic);
-	layout->addRow("", italicCheck);
-
-	auto *fontSizeSpin = new QSpinBox(&dialog);
-	fontSizeSpin->setRange(80, 180);
-	fontSizeSpin->setSuffix(" %");
-	fontSizeSpin->setValue(style.fontSizePercent);
-	layout->addRow("Schriftgröße", fontSizeSpin);
+	auto *fontSizeRow = new QWidget(&dialog);
+	auto *fontSizeLayout = new QHBoxLayout(fontSizeRow);
+	fontSizeLayout->setContentsMargins(0, 0, 0, 0);
+	auto *fontSizeSlider = new QSlider(Qt::Horizontal, &dialog);
+	fontSizeSlider->setRange(80, 180);
+	fontSizeSlider->setSingleStep(5);
+	fontSizeSlider->setPageStep(10);
+	fontSizeSlider->setTickInterval(10);
+	fontSizeSlider->setTickPosition(QSlider::TicksBelow);
+	fontSizeSlider->setValue(style.fontSizePercent);
+	auto *fontSizeValueLabel = new QLabel(&dialog);
+	fontSizeValueLabel->setMinimumWidth(54);
+	fontSizeLayout->addWidget(fontSizeSlider);
+	fontSizeLayout->addWidget(fontSizeValueLabel);
+	layout->addRow("Schriftgröße", fontSizeRow);
 
 	auto *textColorCheck = new QCheckBox("Aktiv", &dialog);
 	textColorCheck->setChecked(style.useTextColor);
@@ -680,16 +773,47 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 	outlineLayout->addWidget(outlineSizeSpin);
 	layout->addRow("Outline", outlineRow);
 
+	auto *preview = new HighlightPreview(&dialog);
+	layout->addRow("Vorschau", preview);
+
+	auto collectStyle = [&]() {
+		HighlightStyle current;
+		current.bold = boldButton->isChecked();
+		current.italic = italicButton->isChecked();
+		current.fontSizePercent = fontSizeSlider->value();
+		current.useTextColor = textColorCheck->isChecked();
+		current.textColor = textColor.name(QColor::HexRgb);
+		current.useBackgroundColor = backgroundColorCheck->isChecked();
+		current.backgroundColor = backgroundColor.name(QColor::HexRgb);
+		current.useOutline = outlineCheck->isChecked();
+		current.outlineColor = outlineColor.name(QColor::HexRgb);
+		current.outlinePixels = outlineSizeSpin->value();
+		return current;
+	};
+
+	auto refreshPreview = [&]() {
+		fontSizeValueLabel->setText(QString::number(fontSizeSlider->value()) + " %");
+		preview->setHighlightStyle(collectStyle());
+	};
+
 	QObject::connect(textColorCheck, &QCheckBox::toggled, textColorButton, &QWidget::setEnabled);
 	QObject::connect(backgroundColorCheck, &QCheckBox::toggled, backgroundColorButton, &QWidget::setEnabled);
 	QObject::connect(outlineCheck, &QCheckBox::toggled, outlineColorButton, &QWidget::setEnabled);
 	QObject::connect(outlineCheck, &QCheckBox::toggled, outlineSizeSpin, &QWidget::setEnabled);
+	QObject::connect(boldButton, &QPushButton::toggled, &dialog, refreshPreview);
+	QObject::connect(italicButton, &QPushButton::toggled, &dialog, refreshPreview);
+	QObject::connect(fontSizeSlider, &QSlider::valueChanged, &dialog, refreshPreview);
+	QObject::connect(textColorCheck, &QCheckBox::toggled, &dialog, refreshPreview);
+	QObject::connect(backgroundColorCheck, &QCheckBox::toggled, &dialog, refreshPreview);
+	QObject::connect(outlineCheck, &QCheckBox::toggled, &dialog, refreshPreview);
+	QObject::connect(outlineSizeSpin, qOverload<int>(&QSpinBox::valueChanged), &dialog, refreshPreview);
 
 	QObject::connect(textColorButton, &QPushButton::clicked, [&]() {
 		const QColor picked = QColorDialog::getColor(textColor, &dialog, "BSTTC Textfarbe");
 		if (picked.isValid()) {
 			textColor = picked;
 			updateColorButton(textColorButton, textColor);
+			refreshPreview();
 		}
 	});
 	QObject::connect(backgroundColorButton, &QPushButton::clicked, [&]() {
@@ -697,6 +821,7 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 		if (picked.isValid()) {
 			backgroundColor = picked;
 			updateColorButton(backgroundColorButton, backgroundColor);
+			refreshPreview();
 		}
 	});
 	QObject::connect(outlineColorButton, &QPushButton::clicked, [&]() {
@@ -704,8 +829,10 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 		if (picked.isValid()) {
 			outlineColor = picked;
 			updateColorButton(outlineColorButton, outlineColor);
+			refreshPreview();
 		}
 	});
+	refreshPreview();
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -715,16 +842,7 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 	if (dialog.exec() != QDialog::Accepted)
 		return false;
 
-	style.bold = boldCheck->isChecked();
-	style.italic = italicCheck->isChecked();
-	style.fontSizePercent = fontSizeSpin->value();
-	style.useTextColor = textColorCheck->isChecked();
-	style.textColor = textColor.name(QColor::HexRgb);
-	style.useBackgroundColor = backgroundColorCheck->isChecked();
-	style.backgroundColor = backgroundColor.name(QColor::HexRgb);
-	style.useOutline = outlineCheck->isChecked();
-	style.outlineColor = outlineColor.name(QColor::HexRgb);
-	style.outlinePixels = outlineSizeSpin->value();
+	style = collectStyle();
 	return true;
 }
 
