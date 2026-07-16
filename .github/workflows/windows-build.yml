@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   windows:
-    name: OBS 32.1.12 Windows x64
+    name: OBS 32.1.2 Windows x64
     runs-on: windows-2022
     defaults:
       run:
@@ -70,5 +70,5 @@ jobs:
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
-          name: bsttc-obs-32.1.12-windows-x64
+          name: bsttc-obs-32.1.2-windows-x64
           path: release/bsttc-0.1.0-windows-x64*.*
