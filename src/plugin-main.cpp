@@ -379,7 +379,6 @@ protected:
 	void showEvent(QShowEvent *event) override
 	{
 		QWidget::showEvent(event);
-		ensureWebViewStarted();
 	}
 
 	void resizeEvent(QResizeEvent *event) override
@@ -951,7 +950,16 @@ void testHighlightCallback(void *)
 	if (!dock && !registerChatDock(true, true))
 		return;
 
+	static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
 	static_cast<WebViewChatWidget *>(dock)->testHighlight();
+}
+
+void loadChatCallback(void *)
+{
+	if (!registerChatDock(true, true))
+		return;
+
+	static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
 }
 
 void highlightSettingsCallback(void *)
@@ -975,10 +983,12 @@ void showControlDialog(void *)
 
 	auto *layout = new QVBoxLayout(&dialog);
 
+	auto *loadChatButton = new QPushButton("Chat laden", &dialog);
 	auto *channelButton = new QPushButton("Kanal festlegen", &dialog);
 	auto *highlightButton = new QPushButton("Hervorhebung einstellen", &dialog);
 	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
 
+	layout->addWidget(loadChatButton);
 	layout->addWidget(channelButton);
 	layout->addWidget(highlightButton);
 	layout->addWidget(testButton);
@@ -986,6 +996,7 @@ void showControlDialog(void *)
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
 	layout->addWidget(buttons);
 
+	QObject::connect(loadChatButton, &QPushButton::clicked, []() { loadChatCallback(nullptr); });
 	QObject::connect(channelButton, &QPushButton::clicked, []() { setChannelCallback(nullptr); });
 	QObject::connect(highlightButton, &QPushButton::clicked, []() { highlightSettingsCallback(nullptr); });
 	QObject::connect(testButton, &QPushButton::clicked, []() { testHighlightCallback(nullptr); });
@@ -1001,11 +1012,7 @@ void frontendEventCallback(enum obs_frontend_event event, void *)
 
 	webViewStartupAllowed = true;
 	QTimer::singleShot(1000, []() {
-		if (!registerChatDock(false, false))
-			return;
-
-		if (dock)
-			static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
+		registerChatDock(false, false);
 	});
 }
 } // namespace
