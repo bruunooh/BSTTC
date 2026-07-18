@@ -51,6 +51,8 @@ constexpr auto *kDockId = "bsttc_twitch_chat";
 constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
+constexpr int kAutoLoadDelayMs = 15000;
+constexpr int kAutoLoadCrashGuardClearMs = 60000;
 bool webViewStartupAllowed = false;
 
 struct HighlightStyle {
@@ -134,6 +136,64 @@ void saveHighlightStyle(const HighlightStyle &style)
 	settings.setValue("useOutline", style.useOutline);
 	settings.setValue("outlineColor", style.outlineColor);
 	settings.setValue("outlinePixels", style.outlinePixels);
+	settings.endGroup();
+	settings.endGroup();
+	settings.sync();
+}
+
+bool loadAutoLoadChatEnabled()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("startup");
+	const bool enabled = settings.value("autoLoadChat", true).toBool();
+	settings.endGroup();
+	settings.endGroup();
+	return enabled;
+}
+
+void saveAutoLoadChatEnabled(bool enabled)
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("startup");
+	settings.setValue("autoLoadChat", enabled);
+	settings.endGroup();
+	settings.endGroup();
+	settings.sync();
+}
+
+bool consumeAutoLoadCrashGuard()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("startup");
+	const bool armed = settings.value("autoLoadArmed", false).toBool();
+	if (armed)
+		settings.setValue("autoLoadArmed", false);
+	settings.endGroup();
+	settings.endGroup();
+	settings.sync();
+	return armed;
+}
+
+void armAutoLoadCrashGuard()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("startup");
+	settings.setValue("autoLoadArmed", true);
+	settings.endGroup();
+	settings.endGroup();
+	settings.sync();
+}
+
+void clearAutoLoadCrashGuard()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("startup");
+	settings.setValue("autoLoadArmed", false);
 	settings.endGroup();
 	settings.endGroup();
 	settings.sync();
@@ -962,6 +1022,27 @@ void loadChatCallback(void *)
 	static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
 }
 
+void scheduleAutomaticChatLoad()
+{
+	if (!loadAutoLoadChatEnabled())
+		return;
+
+	if (consumeAutoLoadCrashGuard()) {
+		blog(LOG_WARNING, "[bsttc] Skipped automatic chat load after previous startup did not complete");
+		return;
+	}
+
+	QTimer::singleShot(kAutoLoadDelayMs, []() {
+		registerChatDock(false, false);
+		if (!dock || !dock->isVisible())
+			return;
+
+		armAutoLoadCrashGuard();
+		static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
+		QTimer::singleShot(kAutoLoadCrashGuardClearMs, []() { clearAutoLoadCrashGuard(); });
+	});
+}
+
 void highlightSettingsCallback(void *)
 {
 	HighlightStyle style = loadHighlightStyle();
@@ -987,11 +1068,14 @@ void showControlDialog(void *)
 	auto *channelButton = new QPushButton("Kanal festlegen", &dialog);
 	auto *highlightButton = new QPushButton("Hervorhebung einstellen", &dialog);
 	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
+	auto *autoLoadCheck = new QCheckBox("Chat nach OBS-Start automatisch laden", &dialog);
+	autoLoadCheck->setChecked(loadAutoLoadChatEnabled());
 
 	layout->addWidget(loadChatButton);
 	layout->addWidget(channelButton);
 	layout->addWidget(highlightButton);
 	layout->addWidget(testButton);
+	layout->addWidget(autoLoadCheck);
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
 	layout->addWidget(buttons);
@@ -1000,6 +1084,7 @@ void showControlDialog(void *)
 	QObject::connect(channelButton, &QPushButton::clicked, []() { setChannelCallback(nullptr); });
 	QObject::connect(highlightButton, &QPushButton::clicked, []() { highlightSettingsCallback(nullptr); });
 	QObject::connect(testButton, &QPushButton::clicked, []() { testHighlightCallback(nullptr); });
+	QObject::connect(autoLoadCheck, &QCheckBox::toggled, [](bool checked) { saveAutoLoadChatEnabled(checked); });
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
 	dialog.exec();
@@ -1014,6 +1099,7 @@ void frontendEventCallback(enum obs_frontend_event event, void *)
 	QTimer::singleShot(1000, []() {
 		registerChatDock(false, false);
 	});
+	scheduleAutomaticChatLoad();
 }
 } // namespace
 
