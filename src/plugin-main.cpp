@@ -15,6 +15,13 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
@@ -30,6 +37,8 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
@@ -41,6 +50,7 @@
 #include <WebView2.h>
 #endif
 
+#include <functional>
 #include <string>
 
 OBS_DECLARE_MODULE()
@@ -48,6 +58,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-shared-chat-highlighter", "en-US")
 
 namespace {
 constexpr auto *kDockId = "bsttc_twitch_chat";
+constexpr auto *kStatsDockId = "bsttc_stream_together_stats";
 constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
@@ -66,6 +77,11 @@ struct HighlightStyle {
 	bool useOutline = false;
 	QString outlineColor = "#000000";
 	int outlinePixels = 1;
+};
+
+struct TwitchApiSettings {
+	QString clientId;
+	QString accessToken;
 };
 
 bool validColor(const QString &value)
@@ -194,6 +210,41 @@ void clearAutoLoadCrashGuard()
 	settings.beginGroup(kSettingsGroup);
 	settings.beginGroup("startup");
 	settings.setValue("autoLoadArmed", false);
+	settings.endGroup();
+	settings.endGroup();
+	settings.sync();
+}
+
+QString normalizedAccessToken(QString value)
+{
+	value = value.trimmed();
+	if (value.startsWith("oauth:", Qt::CaseInsensitive))
+		value.remove(0, 6);
+	if (value.startsWith("Bearer ", Qt::CaseInsensitive))
+		value.remove(0, 7);
+	return value.trimmed();
+}
+
+TwitchApiSettings loadTwitchApiSettings()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("api");
+	TwitchApiSettings apiSettings;
+	apiSettings.clientId = settings.value("clientId").toString().trimmed();
+	apiSettings.accessToken = normalizedAccessToken(settings.value("accessToken").toString());
+	settings.endGroup();
+	settings.endGroup();
+	return apiSettings;
+}
+
+void saveTwitchApiSettings(const TwitchApiSettings &apiSettings)
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.beginGroup("api");
+	settings.setValue("clientId", apiSettings.clientId.trimmed());
+	settings.setValue("accessToken", normalizedAccessToken(apiSettings.accessToken));
 	settings.endGroup();
 	settings.endGroup();
 	settings.sync();
@@ -722,6 +773,8 @@ private:
 };
 
 QWidget *dock = nullptr;
+class SharedChatStatsDock;
+SharedChatStatsDock *statsDock = nullptr;
 
 QString normalizedLogin(QString value)
 {
@@ -787,6 +840,267 @@ QString configuredChannel(bool prompt)
 
 	return channel;
 }
+
+void configureTwitchApiCallback(void *);
+
+class SharedChatStatsDock final : public QWidget {
+public:
+	explicit SharedChatStatsDock(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setMinimumSize(220, 120);
+		setStyleSheet(
+			"QWidget { background: #0e0e10; color: #efeff1; }"
+			"QLabel#bsttcStatsTotal { font-size: 28px; font-weight: 800; }"
+			"QLabel#bsttcStatsTitle { color: #adadb8; font-size: 11px; font-weight: 600; }"
+			"QLabel#bsttcStatsStatus { color: #adadb8; font-size: 11px; }"
+			"QPushButton { background: #2f2f35; color: #efeff1; border: 0; border-radius: 4px; padding: 5px 8px; }"
+			"QPushButton:hover { background: #3a3a42; }");
+
+		auto *layout = new QVBoxLayout(this);
+		layout->setContentsMargins(10, 8, 10, 8);
+		layout->setSpacing(6);
+
+		auto *title = new QLabel("Stream Together", this);
+		title->setObjectName("bsttcStatsTitle");
+		totalLabel = new QLabel("-", this);
+		totalLabel->setObjectName("bsttcStatsTotal");
+		totalCaptionLabel = new QLabel("Summe Kanal-Viewer", this);
+		totalCaptionLabel->setObjectName("bsttcStatsStatus");
+		statusLabel = new QLabel("Noch nicht aktualisiert", this);
+		statusLabel->setObjectName("bsttcStatsStatus");
+		statusLabel->setWordWrap(true);
+
+		rowsWidget = new QWidget(this);
+		rowsLayout = new QVBoxLayout(rowsWidget);
+		rowsLayout->setContentsMargins(0, 0, 0, 0);
+		rowsLayout->setSpacing(3);
+
+		auto *buttonRow = new QWidget(this);
+		auto *buttonLayout = new QHBoxLayout(buttonRow);
+		buttonLayout->setContentsMargins(0, 0, 0, 0);
+		auto *refreshButton = new QPushButton("Aktualisieren", this);
+		auto *settingsButton = new QPushButton("API", this);
+		buttonLayout->addWidget(refreshButton);
+		buttonLayout->addWidget(settingsButton);
+
+		layout->addWidget(title);
+		layout->addWidget(totalLabel);
+		layout->addWidget(totalCaptionLabel);
+		layout->addWidget(rowsWidget);
+		layout->addWidget(statusLabel);
+		layout->addWidget(buttonRow);
+
+		refreshTimer.setInterval(45000);
+		QObject::connect(&refreshTimer, &QTimer::timeout, [this]() { refresh(); });
+		QObject::connect(refreshButton, &QPushButton::clicked, [this]() { refresh(); });
+		QObject::connect(settingsButton, &QPushButton::clicked, []() { configureTwitchApiCallback(nullptr); });
+		refreshTimer.start();
+		QTimer::singleShot(1000, this, [this]() { refresh(); });
+	}
+
+	void refresh()
+	{
+		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
+		if (apiSettings.clientId.isEmpty() || apiSettings.accessToken.isEmpty()) {
+			renderEmpty("Twitch API nicht verbunden. Im BSTTC-Menü API einrichten.");
+			return;
+		}
+
+		const QString channel = configuredChannel(false);
+		if (channel.isEmpty()) {
+			renderEmpty("Kein Twitch-Kanal gesetzt.");
+			return;
+		}
+
+		setStatus("Shared Chat wird geladen...");
+		fetchUserId(channel, [this](const QString &broadcasterId) {
+			if (broadcasterId.isEmpty()) {
+				renderEmpty("Kanal wurde von Twitch nicht gefunden.");
+				return;
+			}
+			fetchSharedChatParticipants(broadcasterId, [this, broadcasterId](QStringList participantIds) {
+				const bool sharedChatActive = !participantIds.isEmpty();
+				if (!participantIds.contains(broadcasterId))
+					participantIds.prepend(broadcasterId);
+				participantIds.removeDuplicates();
+				fetchUserNames(participantIds, [this, sharedChatActive](const QMap<QString, QString> &names) {
+					fetchViewerCounts(names, sharedChatActive);
+				});
+			});
+		});
+	}
+
+private:
+	QNetworkAccessManager network;
+	QTimer refreshTimer;
+	QLabel *totalLabel = nullptr;
+	QLabel *totalCaptionLabel = nullptr;
+	QLabel *statusLabel = nullptr;
+	QWidget *rowsWidget = nullptr;
+	QVBoxLayout *rowsLayout = nullptr;
+
+	void setStatus(const QString &status)
+	{
+		statusLabel->setText(status);
+	}
+
+	void clearRows()
+	{
+		while (QLayoutItem *item = rowsLayout->takeAt(0)) {
+			if (QWidget *widget = item->widget())
+				widget->deleteLater();
+			delete item;
+		}
+	}
+
+	void renderEmpty(const QString &status)
+	{
+		totalLabel->setText("-");
+		clearRows();
+		setStatus(status);
+	}
+
+	void renderStats(const QMap<QString, QString> &names, const QMap<QString, int> &viewers, bool sharedChatActive)
+	{
+		clearRows();
+		int total = 0;
+		for (auto it = names.constBegin(); it != names.constEnd(); ++it)
+			total += viewers.value(it.key(), 0);
+
+		totalLabel->setText(QString::number(total));
+		totalCaptionLabel->setText("Summe Kanal-Viewer");
+
+		for (auto it = names.constBegin(); it != names.constEnd(); ++it) {
+			const int count = viewers.value(it.key(), 0);
+			auto *row = new QLabel(QString("%1  %2").arg(it.value(), QString::number(count)), rowsWidget);
+			row->setStyleSheet("QLabel { color: #efeff1; font-size: 12px; }");
+			rowsLayout->addWidget(row);
+		}
+
+		if (names.isEmpty())
+			setStatus("Keine aktive Shared-Chat-Session gefunden.");
+		else if (sharedChatActive)
+			setStatus("Teilnehmer automatisch aus Shared Chat geladen.");
+		else
+			setStatus("Keine aktive Shared-Chat-Session; zeige nur den gespeicherten Kanal.");
+	}
+
+	QUrl helixUrl(const QString &path, const QUrlQuery &query = QUrlQuery()) const
+	{
+		QUrl url("https://api.twitch.tv/helix/" + path);
+		url.setQuery(query);
+		return url;
+	}
+
+	void getJson(const QUrl &url, const std::function<void(const QJsonObject &)> &callback)
+	{
+		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
+		QNetworkRequest request(url);
+		request.setRawHeader("Client-Id", apiSettings.clientId.toUtf8());
+		request.setRawHeader("Authorization", ("Bearer " + apiSettings.accessToken).toUtf8());
+
+		QNetworkReply *reply = network.get(request);
+		QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, callback]() {
+			const QByteArray body = reply->readAll();
+			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			reply->deleteLater();
+
+			if (statusCode < 200 || statusCode >= 300) {
+				renderEmpty("Twitch API Fehler " + QString::number(statusCode) + ".");
+				return;
+			}
+
+			const QJsonDocument document = QJsonDocument::fromJson(body);
+			if (!document.isObject()) {
+				renderEmpty("Twitch API Antwort konnte nicht gelesen werden.");
+				return;
+			}
+
+			callback(document.object());
+		});
+	}
+
+	void fetchUserId(const QString &login, const std::function<void(const QString &)> &callback)
+	{
+		QUrlQuery query;
+		query.addQueryItem("login", login);
+		getJson(helixUrl("users", query), [callback](const QJsonObject &json) {
+			const QJsonArray data = json.value("data").toArray();
+			if (data.isEmpty()) {
+				callback(QString());
+				return;
+			}
+			callback(data.first().toObject().value("id").toString());
+		});
+	}
+
+	void fetchSharedChatParticipants(const QString &broadcasterId, const std::function<void(QStringList)> &callback)
+	{
+		QUrlQuery query;
+		query.addQueryItem("broadcaster_id", broadcasterId);
+		getJson(helixUrl("shared_chat/session", query), [callback](const QJsonObject &json) {
+			QStringList ids;
+			const QJsonArray sessions = json.value("data").toArray();
+			if (!sessions.isEmpty()) {
+				const QJsonArray participants = sessions.first().toObject().value("participants").toArray();
+				for (const QJsonValue &participantValue : participants) {
+					const QJsonObject participant = participantValue.toObject();
+					const QString id = participant.value("broadcaster_id").toString();
+					if (!id.isEmpty())
+						ids.append(id);
+				}
+			}
+			callback(ids);
+		});
+	}
+
+	void fetchUserNames(const QStringList &ids, const std::function<void(QMap<QString, QString>)> &callback)
+	{
+		if (ids.isEmpty()) {
+			callback({});
+			return;
+		}
+
+		QUrlQuery query;
+		for (const QString &id : ids)
+			query.addQueryItem("id", id);
+
+		getJson(helixUrl("users", query), [callback](const QJsonObject &json) {
+			QMap<QString, QString> names;
+			for (const QJsonValue &userValue : json.value("data").toArray()) {
+				const QJsonObject user = userValue.toObject();
+				const QString id = user.value("id").toString();
+				const QString name = user.value("display_name").toString(user.value("login").toString());
+				if (!id.isEmpty())
+					names.insert(id, name);
+			}
+			callback(names);
+		});
+	}
+
+	void fetchViewerCounts(const QMap<QString, QString> &names, bool sharedChatActive)
+	{
+		if (names.isEmpty()) {
+			renderStats(names, {}, sharedChatActive);
+			return;
+		}
+
+		QUrlQuery query;
+		for (auto it = names.constBegin(); it != names.constEnd(); ++it)
+			query.addQueryItem("user_id", it.key());
+
+		getJson(helixUrl("streams", query), [this, names, sharedChatActive](const QJsonObject &json) {
+			QMap<QString, int> viewers;
+			for (const QJsonValue &streamValue : json.value("data").toArray()) {
+				const QJsonObject stream = streamValue.toObject();
+				const QString id = stream.value("user_id").toString();
+				if (!id.isEmpty())
+					viewers.insert(id, stream.value("viewer_count").toInt());
+			}
+			renderStats(names, viewers, sharedChatActive);
+		});
+	}
+};
 
 void updateColorButton(QPushButton *button, const QColor &color)
 {
@@ -999,6 +1313,42 @@ bool registerChatDock(bool prompt, bool reveal)
 	return true;
 }
 
+bool registerStatsDock(bool reveal)
+{
+	if (!QApplication::instance()) {
+		blog(LOG_WARNING, "[bsttc] Qt application instance not available");
+		return false;
+	}
+
+	if (statsDock) {
+		if (reveal) {
+			statsDock->show();
+			statsDock->raise();
+		}
+		return true;
+	}
+
+	statsDock = new SharedChatStatsDock();
+	statsDock->setObjectName(kStatsDockId);
+	statsDock->resize(260, 180);
+	statsDock->setWindowTitle("BSTTC Stats");
+	QObject::connect(statsDock, &QObject::destroyed, [](QObject *object) {
+		if (object == statsDock)
+			statsDock = nullptr;
+	});
+
+	if (!obs_frontend_add_dock_by_id(kStatsDockId, "BSTTC Stats", statsDock)) {
+		delete statsDock;
+		statsDock = nullptr;
+		blog(LOG_WARNING, "[bsttc] Could not add stats dock");
+		return false;
+	}
+
+	if (reveal)
+		statsDock->show();
+	return true;
+}
+
 void setChannelCallback(void *)
 {
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
@@ -1021,11 +1371,12 @@ void setChannelCallback(void *)
 		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
 		dock->show();
 		dock->raise();
-		return;
+	} else if (registerChatDock(false, true)) {
+		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
 	}
 
-	if (registerChatDock(false, true))
-		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
+	if (statsDock)
+		statsDock->refresh();
 }
 
 void testHighlightCallback(void *)
@@ -1043,6 +1394,45 @@ void loadChatCallback(void *)
 		return;
 
 	static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
+}
+
+void showStatsDockCallback(void *)
+{
+	if (registerStatsDock(true) && statsDock)
+		statsDock->refresh();
+}
+
+void configureTwitchApiCallback(void *)
+{
+	TwitchApiSettings apiSettings = loadTwitchApiSettings();
+
+	QDialog dialog(QApplication::activeWindow());
+	dialog.setWindowTitle("BSTTC Twitch API");
+	dialog.setMinimumWidth(420);
+
+	auto *layout = new QFormLayout(&dialog);
+	auto *clientIdInput = new QLineEdit(apiSettings.clientId, &dialog);
+	auto *tokenInput = new QLineEdit(apiSettings.accessToken, &dialog);
+	tokenInput->setEchoMode(QLineEdit::Password);
+	tokenInput->setPlaceholderText("OAuth/User Access Token");
+
+	layout->addRow("Client-ID", clientIdInput);
+	layout->addRow("Access Token", tokenInput);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	layout->addRow(buttons);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+	if (dialog.exec() != QDialog::Accepted)
+		return;
+
+	apiSettings.clientId = clientIdInput->text().trimmed();
+	apiSettings.accessToken = normalizedAccessToken(tokenInput->text());
+	saveTwitchApiSettings(apiSettings);
+
+	if (statsDock)
+		statsDock->refresh();
 }
 
 void scheduleAutomaticChatLoad()
@@ -1094,6 +1484,8 @@ void showControlDialog(void *)
 	auto *channelButton = new QPushButton("Kanal festlegen", &dialog);
 	auto *highlightButton = new QPushButton("Hervorhebung einstellen", &dialog);
 	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
+	auto *statsButton = new QPushButton("Stats-Dock anzeigen", &dialog);
+	auto *apiButton = new QPushButton("Twitch API einrichten", &dialog);
 	auto *autoLoadCheck = new QCheckBox("Chat nach OBS-Start automatisch laden", &dialog);
 	autoLoadCheck->setChecked(loadAutoLoadChatEnabled());
 
@@ -1101,6 +1493,8 @@ void showControlDialog(void *)
 	layout->addWidget(channelButton);
 	layout->addWidget(highlightButton);
 	layout->addWidget(testButton);
+	layout->addWidget(statsButton);
+	layout->addWidget(apiButton);
 	layout->addWidget(autoLoadCheck);
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
@@ -1110,6 +1504,8 @@ void showControlDialog(void *)
 	QObject::connect(channelButton, &QPushButton::clicked, []() { setChannelCallback(nullptr); });
 	QObject::connect(highlightButton, &QPushButton::clicked, []() { highlightSettingsCallback(nullptr); });
 	QObject::connect(testButton, &QPushButton::clicked, []() { testHighlightCallback(nullptr); });
+	QObject::connect(statsButton, &QPushButton::clicked, []() { showStatsDockCallback(nullptr); });
+	QObject::connect(apiButton, &QPushButton::clicked, []() { configureTwitchApiCallback(nullptr); });
 	QObject::connect(autoLoadCheck, &QCheckBox::toggled, [](bool checked) { saveAutoLoadChatEnabled(checked); });
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
@@ -1124,6 +1520,7 @@ void frontendEventCallback(enum obs_frontend_event event, void *)
 	webViewStartupAllowed = true;
 	QTimer::singleShot(1000, []() {
 		registerChatDock(false, false);
+		registerStatsDock(false);
 	});
 	scheduleAutomaticChatLoad();
 }
@@ -1137,6 +1534,7 @@ bool obs_module_load(void)
 #else
 	obs_frontend_add_tools_menu_item("BSTTC", showControlDialog, nullptr);
 	registerChatDock(false, false);
+	registerStatsDock(false);
 	obs_frontend_add_event_callback(frontendEventCallback, nullptr);
 	blog(LOG_INFO, "[bsttc] loaded");
 	return true;
@@ -1149,7 +1547,10 @@ void obs_module_unload(void)
 	obs_frontend_remove_event_callback(frontendEventCallback, nullptr);
 	if (dock)
 		obs_frontend_remove_dock(kDockId);
+	if (statsDock)
+		obs_frontend_remove_dock(kStatsDockId);
 	dock = nullptr;
+	statsDock = nullptr;
 	blog(LOG_INFO, "[bsttc] unloaded");
 }
 

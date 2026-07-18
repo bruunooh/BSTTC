@@ -9,6 +9,7 @@ Native OBS plugin prototype. It adds a real OBS dock that renders Twitch's own w
 - Uses Twitch's own login flow in the dock when Twitch asks you to sign in.
 - Injects a small startup script that watches Twitch chat WebSocket messages.
 - Highlights Shared Chat messages whose `source-room-id` equals the chat room's `room-id`.
+- Adds a compact `BSTTC Stats` dock that can load Shared Chat participants automatically and show each participant channel's current Twitch viewer count.
 
 Twitch documents that Shared Chat messages contain `source-room-id`; that value identifies the channel where the message originally came from. If `source-room-id` equals your Twitch channel ID, the plugin highlights the message.
 
@@ -21,6 +22,10 @@ Open `Tools` -> `BSTTC` to open the control window. From there you can load the 
 By default, BSTTC loads the chat automatically 10 seconds after OBS reports that startup has finished, but only if the dock is visible. During that delay and the WebView2 startup, the dock shows `Loading...`. If that automatic load prevents OBS from completing startup, BSTTC skips the automatic load once on the next launch so you can still open OBS and use `Chat laden` manually. You can toggle the automatic load in the BSTTC control window.
 
 The dock uses the saved Twitch channel name when present. If no channel has been saved yet, set it once through `Tools` -> `BSTTC` -> `Kanal festlegen`.
+
+Open `Docks` -> `BSTTC Stats` for the compact Stream Together overview. The stats dock uses Twitch Helix to load the active Shared Chat session for the saved channel, resolves the session participants automatically, then polls each participant's live stream viewer count. The total is a sum of participant channel viewer counts, not a deduplicated count of unique people.
+
+The stats dock needs a Twitch API Client-ID and user access token. Configure them through `Tools` -> `BSTTC` -> `Twitch API einrichten`.
 
 The highlight editor supports push-in bold/italic buttons, a font-size slider, text color, background color, text outline, and a live preview. The highlight test bolds the latest visible chat line and verifies the WebView2/CSS injection without requiring an active Shared Chat session.
 
