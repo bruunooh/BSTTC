@@ -25,7 +25,7 @@ The dock uses the saved Twitch channel name when present. If no channel has been
 
 Open `Docks` -> `BSTTC Stats` for the compact Stream Together overview. The stats dock uses Twitch Helix to load the active Shared Chat session for the saved channel, resolves the session participants automatically, then polls each participant's live stream viewer count. The total is a sum of participant channel viewer counts, not a deduplicated count of unique people.
 
-The stats dock uses Twitch's device code flow. Users connect through `Tools` -> `BSTTC` -> `Twitch verbinden`; they do not need to create a Twitch developer app or paste an API key. The Twitch application Client-ID is embedded in the build through the `BSTTC_TWITCH_CLIENT_ID` CMake option. No Client Secret is used or shipped.
+The stats dock uses Twitch's device code flow. Users connect through `Tools` -> `BSTTC` -> `Twitch verbinden`; they do not need to create a Twitch developer app or paste an API key. The Twitch application Client-ID is embedded in the build through the `BSTTC_TWITCH_CLIENT_ID` CMake option. No Client Secret is used or shipped. The device flow requests the `chat:read` scope because Twitch requires a non-empty scope list for this flow.
 
 The highlight editor supports push-in bold/italic buttons, a font-size slider, text color, background color, text outline, and a live preview. The highlight test bolds the latest visible chat line and verifies the WebView2/CSS injection without requiring an active Shared Chat session.
 

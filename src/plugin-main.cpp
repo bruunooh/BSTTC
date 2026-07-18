@@ -70,6 +70,7 @@ constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
 constexpr auto *kTwitchDeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
+constexpr auto *kTwitchOAuthScopes = "chat:read";
 constexpr int kAutoLoadDelayMs = 10000;
 constexpr int kAutoLoadCrashGuardClearMs = 60000;
 bool webViewStartupAllowed = false;
@@ -1580,7 +1581,7 @@ void configureTwitchApiCallback(void *)
 
 		QUrlQuery form;
 		form.addQueryItem("client_id", activeClientId);
-		form.addQueryItem("scopes", "");
+		form.addQueryItem("scopes", kTwitchOAuthScopes);
 		form.addQueryItem("device_code", deviceCode);
 		form.addQueryItem("grant_type", kTwitchDeviceGrantType);
 		postOAuthForm(QUrl("https://id.twitch.tv/oauth2/token"), form,
@@ -1589,7 +1590,8 @@ void configureTwitchApiCallback(void *)
 					      return;
 				      if (statusCode < 200 || statusCode >= 300) {
 					      pollTimer.stop();
-					      statusLabel->setText("Twitch-Verbindung konnte nicht abgeschlossen werden.");
+					      const QString message = json.value("message").toString("Unbekannter Twitch-Fehler");
+					      statusLabel->setText("Twitch-Verbindung konnte nicht abgeschlossen werden: " + message);
 					      connectButton->setEnabled(true);
 					      return;
 				      }
@@ -1625,11 +1627,12 @@ void configureTwitchApiCallback(void *)
 
 		QUrlQuery form;
 		form.addQueryItem("client_id", activeClientId);
-		form.addQueryItem("scopes", "");
+		form.addQueryItem("scopes", kTwitchOAuthScopes);
 		postOAuthForm(QUrl("https://id.twitch.tv/oauth2/device"), form,
 			      [&](int statusCode, const QJsonObject &json) {
 				      if (statusCode < 200 || statusCode >= 300) {
-					      statusLabel->setText("Twitch-Verbindung konnte nicht gestartet werden.");
+					      const QString message = json.value("message").toString("Unbekannter Twitch-Fehler");
+					      statusLabel->setText("Twitch-Verbindung konnte nicht gestartet werden: " + message);
 					      connectButton->setEnabled(true);
 					      return;
 				      }
