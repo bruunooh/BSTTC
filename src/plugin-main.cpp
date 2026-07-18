@@ -38,6 +38,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -1028,6 +1029,8 @@ public:
 			"QLabel#bsttcStatsTotal { font-size: 28px; font-weight: 800; }"
 			"QLabel#bsttcStatsTitle { color: #adadb8; font-size: 11px; font-weight: 600; }"
 			"QLabel#bsttcStatsStatus { color: #adadb8; font-size: 11px; }"
+			"QLabel#bsttcStatsConnection { background: #1f3528; color: #9ff0bd; border-radius: 4px; padding: 5px 8px; }"
+			"QLabel#bsttcStatsConnection[connected=\"false\"] { background: #3a2a2a; color: #ffb4a8; }"
 			"QPushButton { background: #2f2f35; color: #efeff1; border: 0; border-radius: 4px; padding: 5px 8px; }"
 			"QPushButton:hover { background: #3a3a42; }");
 
@@ -1054,9 +1057,12 @@ public:
 		auto *buttonLayout = new QHBoxLayout(buttonRow);
 		buttonLayout->setContentsMargins(0, 0, 0, 0);
 		auto *refreshButton = new QPushButton("Aktualisieren", this);
-		auto *settingsButton = new QPushButton("Verbinden", this);
+		connectionLabel = new QLabel(this);
+		connectionLabel->setObjectName("bsttcStatsConnection");
+		connectButton = new QPushButton("Verbinden", this);
 		buttonLayout->addWidget(refreshButton);
-		buttonLayout->addWidget(settingsButton);
+		buttonLayout->addWidget(connectionLabel);
+		buttonLayout->addWidget(connectButton);
 
 		layout->addWidget(title);
 		layout->addWidget(totalLabel);
@@ -1068,13 +1074,19 @@ public:
 		refreshTimer.setInterval(45000);
 		QObject::connect(&refreshTimer, &QTimer::timeout, [this]() { refresh(); });
 		QObject::connect(refreshButton, &QPushButton::clicked, [this]() { refresh(); });
-		QObject::connect(settingsButton, &QPushButton::clicked, []() { configureTwitchApiCallback(nullptr); });
+		QObject::connect(connectButton, &QPushButton::clicked, [this]() {
+			configureTwitchApiCallback(nullptr);
+			updateConnectionState();
+			refresh();
+		});
+		updateConnectionState();
 		refreshTimer.start();
 		QTimer::singleShot(1000, this, [this]() { refresh(); });
 	}
 
 	void refresh()
 	{
+		updateConnectionState();
 		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
 		if (apiSettings.clientId.isEmpty() || apiSettings.accessToken.isEmpty()) {
 			renderEmpty("Twitch nicht verbunden. Im BSTTC-Menü verbinden.");
@@ -1110,8 +1122,26 @@ private:
 	QLabel *totalLabel = nullptr;
 	QLabel *totalCaptionLabel = nullptr;
 	QLabel *statusLabel = nullptr;
+	QLabel *connectionLabel = nullptr;
+	QPushButton *connectButton = nullptr;
 	QWidget *rowsWidget = nullptr;
 	QVBoxLayout *rowsLayout = nullptr;
+
+	void updateConnectionState()
+	{
+		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
+		const bool connected = !apiSettings.clientId.isEmpty() && !apiSettings.accessToken.isEmpty();
+		setConnectionState(connected, connected ? "Twitch verbunden" : "Twitch nicht verbunden");
+	}
+
+	void setConnectionState(bool connected, const QString &text)
+	{
+		connectionLabel->setProperty("connected", connected);
+		connectionLabel->setText(text);
+		connectionLabel->style()->unpolish(connectionLabel);
+		connectionLabel->style()->polish(connectionLabel);
+		connectButton->setVisible(!connected);
+	}
 
 	void setStatus(const QString &status)
 	{
@@ -1193,6 +1223,7 @@ private:
 	void refreshAccessToken(const TwitchApiSettings &apiSettings, const std::function<void(TwitchApiSettings)> &callback)
 	{
 		if (apiSettings.clientId.isEmpty() || apiSettings.refreshToken.isEmpty()) {
+			setConnectionState(false, "Twitch erneut verbinden");
 			renderEmpty("Twitch Verbindung abgelaufen. Bitte erneut verbinden.");
 			return;
 		}
@@ -1203,6 +1234,7 @@ private:
 		form.addQueryItem("refresh_token", apiSettings.refreshToken);
 		postForm(QUrl("https://id.twitch.tv/oauth2/token"), form, [this, apiSettings, callback](int statusCode, const QJsonObject &json) {
 			if (statusCode < 200 || statusCode >= 300) {
+				setConnectionState(false, "Twitch erneut verbinden");
 				renderEmpty("Twitch Verbindung abgelaufen. Bitte erneut verbinden.");
 				return;
 			}
@@ -1215,6 +1247,7 @@ private:
 			const int expiresIn = json.value("expires_in").toInt();
 			updated.accessTokenExpiresAt = expiresIn > 0 ? QDateTime::currentSecsSinceEpoch() + expiresIn - 60 : 0;
 			saveTwitchApiSettings(updated);
+			updateConnectionState();
 			callback(updated);
 		});
 	}
