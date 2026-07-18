@@ -15,7 +15,6 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
@@ -135,24 +134,6 @@ void saveHighlightStyle(const HighlightStyle &style)
 	settings.setValue("outlineColor", style.outlineColor);
 	settings.setValue("outlinePixels", style.outlinePixels);
 	settings.endGroup();
-	settings.endGroup();
-	settings.sync();
-}
-
-bool loadDockRestoreEnabled()
-{
-	QSettings settings(settingsFilePath(), QSettings::IniFormat);
-	settings.beginGroup(kSettingsGroup);
-	const bool enabled = settings.value("restoreDock", true).toBool();
-	settings.endGroup();
-	return enabled;
-}
-
-void saveDockRestoreEnabled(bool enabled)
-{
-	QSettings settings(settingsFilePath(), QSettings::IniFormat);
-	settings.beginGroup(kSettingsGroup);
-	settings.setValue("restoreDock", enabled);
 	settings.endGroup();
 	settings.sync();
 }
@@ -417,6 +398,9 @@ private:
 
 	std::wstring chatUrl() const
 	{
+		if (channel.trimmed().isEmpty())
+			return L"about:blank";
+
 		const QString url = "https://www.twitch.tv/popout/" + channel + "/chat";
 		return url.toStdWString();
 	}
@@ -880,7 +864,7 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 	return true;
 }
 
-bool openChatDock(bool prompt)
+bool registerChatDock(bool prompt)
 {
 	if (!QApplication::instance()) {
 		blog(LOG_WARNING, "[bsttc] Qt application instance not available");
@@ -894,7 +878,7 @@ bool openChatDock(bool prompt)
 	}
 
 	const QString channel = configuredChannel(prompt);
-	if (channel.isEmpty())
+	if (channel.isEmpty() && prompt)
 		return false;
 
 	dock = new WebViewChatWidget(channel);
@@ -942,12 +926,13 @@ void setChannelCallback(void *)
 		return;
 	}
 
-	openChatDock(false);
+	if (registerChatDock(false))
+		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
 }
 
 void testHighlightCallback(void *)
 {
-	if (!dock && !openChatDock(true))
+	if (!dock && !registerChatDock(true))
 		return;
 
 	static_cast<WebViewChatWidget *>(dock)->testHighlight();
@@ -974,16 +959,10 @@ void showControlDialog(void *)
 
 	auto *layout = new QVBoxLayout(&dialog);
 
-	auto *restoreDockCheck = new QCheckBox("Dock beim OBS-Start öffnen", &dialog);
-	restoreDockCheck->setChecked(loadDockRestoreEnabled());
-	layout->addWidget(restoreDockCheck);
-
-	auto *openDockButton = new QPushButton("Dock öffnen", &dialog);
 	auto *channelButton = new QPushButton("Kanal festlegen", &dialog);
 	auto *highlightButton = new QPushButton("Hervorhebung einstellen", &dialog);
 	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
 
-	layout->addWidget(openDockButton);
 	layout->addWidget(channelButton);
 	layout->addWidget(highlightButton);
 	layout->addWidget(testButton);
@@ -991,11 +970,6 @@ void showControlDialog(void *)
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
 	layout->addWidget(buttons);
 
-	QObject::connect(restoreDockCheck, &QCheckBox::toggled, [](bool checked) { saveDockRestoreEnabled(checked); });
-	QObject::connect(openDockButton, &QPushButton::clicked, [&dialog]() {
-		if (!openChatDock(true))
-			QMessageBox::warning(&dialog, "BSTTC", "Das Dock konnte nicht geöffnet werden.");
-	});
 	QObject::connect(channelButton, &QPushButton::clicked, []() { setChannelCallback(nullptr); });
 	QObject::connect(highlightButton, &QPushButton::clicked, []() { highlightSettingsCallback(nullptr); });
 	QObject::connect(testButton, &QPushButton::clicked, []() { testHighlightCallback(nullptr); });
@@ -1006,10 +980,10 @@ void showControlDialog(void *)
 
 void frontendEventCallback(enum obs_frontend_event event, void *)
 {
-	if (event != OBS_FRONTEND_EVENT_FINISHED_LOADING || !loadDockRestoreEnabled())
+	if (event != OBS_FRONTEND_EVENT_FINISHED_LOADING)
 		return;
 
-	QTimer::singleShot(1000, []() { openChatDock(false); });
+	QTimer::singleShot(1000, []() { registerChatDock(false); });
 }
 } // namespace
 
