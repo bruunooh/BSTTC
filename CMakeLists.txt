@@ -6,7 +6,7 @@ project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
-set(BSTTC_TWITCH_CLIENT_ID "" CACHE STRING "Twitch application Client ID used for one-button OAuth")
+set(BSTTC_TWITCH_CLIENT_ID "9l3pt8eksobtkodm0rcwvvu6g6xug7" CACHE STRING "Twitch application Client ID used for one-button OAuth")
 
 include(compilerconfig)
 include(defaults)
