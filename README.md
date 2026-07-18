@@ -14,9 +14,11 @@ Twitch documents that Shared Chat messages contain `source-room-id`; that value 
 
 ## Usage
 
-Open `Tools` -> `BSTTC` to open the control window. From there you can open the dock, set the Twitch channel, configure the highlight style, run the highlight test, and choose whether the dock should reopen when OBS starts.
+BSTTC registers its dock automatically when OBS starts. Open it through OBS under `Docks` -> `BSTTC`.
 
-The first dock open asks for the Twitch channel name unless it can read the connected Twitch channel name from OBS settings.
+Open `Tools` -> `BSTTC` to open the control window. From there you can set the Twitch channel, configure the highlight style, and run the highlight test.
+
+The dock uses the saved Twitch channel name when present. If no channel has been saved yet, set it once through `Tools` -> `BSTTC` -> `Kanal festlegen`.
 
 The highlight editor supports push-in bold/italic buttons, a font-size slider, text color, background color, text outline, and a live preview. The highlight test bolds the latest visible chat line and verifies the WebView2/CSS injection without requiring an active Shared Chat session.
 
