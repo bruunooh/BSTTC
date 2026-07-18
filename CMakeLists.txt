@@ -16,7 +16,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
 find_package(obs-frontend-api REQUIRED)
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
 
@@ -43,13 +43,13 @@ if(WIN32)
   endif()
 
   target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_INCLUDE_DIR}")
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_LIBRARY}" ole32)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_LIBRARY}" ole32 winhttp)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
 target_link_libraries(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE OBS::libobs OBS::obs-frontend-api Qt6::Core Qt6::Gui Qt6::Network Qt6::Widgets
+  PRIVATE OBS::libobs OBS::obs-frontend-api Qt6::Core Qt6::Gui Qt6::Widgets
 )
 
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_17)

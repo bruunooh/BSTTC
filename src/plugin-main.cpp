@@ -21,14 +21,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QList>
 #include <QMap>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
+#include <QMetaObject>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
 #include <QPen>
+#include <QPair>
+#include <QPointer>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSettings>
@@ -49,12 +50,14 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <winhttp.h>
 #include <wrl.h>
 #include <WebView2.h>
 #endif
 
 #include <functional>
 #include <string>
+#include <thread>
 
 #ifndef BSTTC_TWITCH_CLIENT_ID
 #define BSTTC_TWITCH_CLIENT_ID ""
@@ -270,6 +273,156 @@ void saveTwitchApiSettings(const TwitchApiSettings &apiSettings)
 	settings.endGroup();
 	settings.endGroup();
 	settings.sync();
+}
+
+struct HttpJsonResult {
+	int statusCode = 0;
+	QJsonObject json;
+	QString body;
+	QString error;
+};
+
+QString winHttpErrorText(DWORD code)
+{
+	wchar_t *message = nullptr;
+	const DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+	const DWORD length = FormatMessageW(flags, nullptr, code, 0, reinterpret_cast<LPWSTR>(&message), 0, nullptr);
+	const QString detail = length > 0 && message ? QString::fromWCharArray(message).trimmed() : QString();
+	if (message)
+		LocalFree(message);
+	return detail.isEmpty() ? "WinHTTP Fehler " + QString::number(code)
+				: "WinHTTP Fehler " + QString::number(code) + ": " + detail;
+}
+
+HttpJsonResult winHttpRequestJson(const QString &method, const QUrl &url, const QByteArray &body,
+				  const QList<QPair<QByteArray, QByteArray>> &headers)
+{
+	HttpJsonResult result;
+#ifdef _WIN32
+	const bool secure = url.scheme().compare("https", Qt::CaseInsensitive) == 0;
+	const INTERNET_PORT port = static_cast<INTERNET_PORT>(url.port(secure ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT));
+	const QString host = url.host();
+
+	HINTERNET session = WinHttpOpen(L"BSTTC/0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+				       WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!session) {
+		result.error = winHttpErrorText(GetLastError());
+		return result;
+	}
+
+	HINTERNET connection = WinHttpConnect(session, reinterpret_cast<LPCWSTR>(host.utf16()), port, 0);
+	if (!connection) {
+		result.error = winHttpErrorText(GetLastError());
+		WinHttpCloseHandle(session);
+		return result;
+	}
+
+	QString objectName = url.path(QUrl::FullyEncoded);
+	if (objectName.isEmpty())
+		objectName = "/";
+	if (url.hasQuery())
+		objectName += "?" + url.query(QUrl::FullyEncoded);
+
+	HINTERNET request = WinHttpOpenRequest(connection, reinterpret_cast<LPCWSTR>(method.utf16()),
+					     reinterpret_cast<LPCWSTR>(objectName.utf16()), nullptr, WINHTTP_NO_REFERER,
+					     WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+	if (!request) {
+		result.error = winHttpErrorText(GetLastError());
+		WinHttpCloseHandle(connection);
+		WinHttpCloseHandle(session);
+		return result;
+	}
+
+	QString headerText;
+	for (const auto &header : headers) {
+		headerText += QString::fromLatin1(header.first) + ": " + QString::fromUtf8(header.second) + "\r\n";
+	}
+
+	const BOOL sent = WinHttpSendRequest(
+		request, headerText.isEmpty() ? WINHTTP_NO_ADDITIONAL_HEADERS : reinterpret_cast<LPCWSTR>(headerText.utf16()),
+		headerText.isEmpty() ? 0 : static_cast<DWORD>(-1L),
+		body.isEmpty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char *>(body.constData()), static_cast<DWORD>(body.size()),
+		static_cast<DWORD>(body.size()), 0);
+	if (!sent || !WinHttpReceiveResponse(request, nullptr)) {
+		result.error = winHttpErrorText(GetLastError());
+		WinHttpCloseHandle(request);
+		WinHttpCloseHandle(connection);
+		WinHttpCloseHandle(session);
+		return result;
+	}
+
+	DWORD statusCode = 0;
+	DWORD statusSize = sizeof(statusCode);
+	WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+			    &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+	result.statusCode = static_cast<int>(statusCode);
+
+	QByteArray responseBody;
+	DWORD available = 0;
+	do {
+		available = 0;
+		if (!WinHttpQueryDataAvailable(request, &available)) {
+			result.error = winHttpErrorText(GetLastError());
+			break;
+		}
+		if (!available)
+			break;
+
+		QByteArray chunk;
+		chunk.resize(static_cast<int>(available));
+		DWORD read = 0;
+		if (!WinHttpReadData(request, chunk.data(), available, &read)) {
+			result.error = winHttpErrorText(GetLastError());
+			break;
+		}
+		chunk.resize(static_cast<int>(read));
+		responseBody += chunk;
+	} while (available > 0);
+
+	result.body = QString::fromUtf8(responseBody);
+	const QJsonDocument document = QJsonDocument::fromJson(responseBody);
+	if (document.isObject())
+		result.json = document.object();
+
+	WinHttpCloseHandle(request);
+	WinHttpCloseHandle(connection);
+	WinHttpCloseHandle(session);
+#else
+	result.error = "WinHTTP ist nur unter Windows verfügbar.";
+#endif
+	return result;
+}
+
+void winHttpRequestJsonAsync(QObject *context, const QString &method, const QUrl &url, const QByteArray &body,
+			     const QList<QPair<QByteArray, QByteArray>> &headers,
+			     const std::function<void(const HttpJsonResult &)> &callback)
+{
+	QObject *dispatcher = QApplication::instance();
+	if (!dispatcher)
+		return;
+
+	QPointer<QObject> guard(context);
+	std::thread([dispatcher, guard, method, url, body, headers, callback]() {
+		const HttpJsonResult result = winHttpRequestJson(method, url, body, headers);
+		QMetaObject::invokeMethod(dispatcher, [guard, callback, result]() {
+			if (guard)
+				callback(result);
+		}, Qt::QueuedConnection);
+	}).detach();
+}
+
+QString httpErrorMessage(const HttpJsonResult &result)
+{
+	if (!result.error.isEmpty())
+		return result.error;
+	const QString message = result.json.value("message").toString();
+	if (!message.isEmpty())
+		return message;
+	if (!result.body.trimmed().isEmpty())
+		return result.body.trimmed().left(220);
+	if (result.statusCode > 0)
+		return "HTTP " + QString::number(result.statusCode);
+	return "Keine Antwort";
 }
 
 QString cssColor(const QString &value, const QString &fallback)
@@ -953,7 +1106,6 @@ public:
 	}
 
 private:
-	QNetworkAccessManager network;
 	QTimer refreshTimer;
 	QLabel *totalLabel = nullptr;
 	QLabel *totalCaptionLabel = nullptr;
@@ -1025,15 +1177,16 @@ private:
 
 	void postForm(const QUrl &url, const QUrlQuery &form, const std::function<void(int, const QJsonObject &)> &callback)
 	{
-		QNetworkRequest request(url);
-		request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
 		const QByteArray body = form.toString(QUrl::FullyEncoded).toUtf8();
-		QNetworkReply *reply = network.post(request, body);
-		QObject::connect(reply, &QNetworkReply::finished, this, [reply, callback]() {
-			const QByteArray responseBody = reply->readAll();
-			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-			reply->deleteLater();
-			callback(statusCode, QJsonDocument::fromJson(responseBody).object());
+		QList<QPair<QByteArray, QByteArray>> headers = {
+			{"Content-Type", "application/x-www-form-urlencoded"},
+		};
+		winHttpRequestJsonAsync(this, "POST", url, body, headers, [this, callback](const HttpJsonResult &result) {
+			if (!result.error.isEmpty()) {
+				renderEmpty("Twitch Netzwerkfehler: " + result.error);
+				return;
+			}
+			callback(result.statusCode, result.json);
 		});
 	}
 
@@ -1086,28 +1239,25 @@ private:
 	void getJson(const QUrl &url, const std::function<void(const QJsonObject &)> &callback)
 	{
 		withAccessToken([this, url, callback](const TwitchApiSettings &apiSettings) {
-			QNetworkRequest request(url);
-			request.setRawHeader("Client-Id", apiSettings.clientId.toUtf8());
-			request.setRawHeader("Authorization", ("Bearer " + apiSettings.accessToken).toUtf8());
+			QList<QPair<QByteArray, QByteArray>> headers = {
+				{"Client-Id", apiSettings.clientId.toUtf8()},
+				{"Authorization", ("Bearer " + apiSettings.accessToken).toUtf8()},
+			};
+			winHttpRequestJsonAsync(this, "GET", url, {}, headers, [this, callback](const HttpJsonResult &result) {
+				if (!result.error.isEmpty()) {
+					renderEmpty("Twitch Netzwerkfehler: " + result.error);
+					return;
+				}
+				if (result.statusCode < 200 || result.statusCode >= 300) {
+					renderEmpty("Twitch API Fehler: " + httpErrorMessage(result));
+					return;
+				}
+				if (result.json.isEmpty()) {
+					renderEmpty("Twitch API Antwort konnte nicht gelesen werden.");
+					return;
+				}
 
-			QNetworkReply *reply = network.get(request);
-			QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, callback]() {
-			const QByteArray body = reply->readAll();
-			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-			reply->deleteLater();
-
-			if (statusCode < 200 || statusCode >= 300) {
-				renderEmpty("Twitch API Fehler " + QString::number(statusCode) + ".");
-				return;
-			}
-
-			const QJsonDocument document = QJsonDocument::fromJson(body);
-			if (!document.isObject()) {
-				renderEmpty("Twitch API Antwort konnte nicht gelesen werden.");
-				return;
-			}
-
-			callback(document.object());
+				callback(result.json);
 			});
 		});
 	}
@@ -1542,7 +1692,6 @@ void configureTwitchApiCallback(void *)
 	layout->addWidget(buttons);
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
-	QNetworkAccessManager network(&dialog);
 	QTimer pollTimer(&dialog);
 	QString deviceCode;
 	QString userCode;
@@ -1556,16 +1705,12 @@ void configureTwitchApiCallback(void *)
 		return builtIn.isEmpty() ? clientIdInput->text().trimmed() : builtIn;
 	};
 
-	auto postOAuthForm = [&](const QUrl &url, const QUrlQuery &form, const std::function<void(int, const QJsonObject &)> &callback) {
-		QNetworkRequest request(url);
-		request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-		QNetworkReply *reply = network.post(request, form.toString(QUrl::FullyEncoded).toUtf8());
-		QObject::connect(reply, &QNetworkReply::finished, &dialog, [reply, callback]() {
-			const QByteArray body = reply->readAll();
-			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-			reply->deleteLater();
-			callback(statusCode, QJsonDocument::fromJson(body).object());
-		});
+	auto postOAuthForm = [&](const QUrl &url, const QUrlQuery &form, const std::function<void(const HttpJsonResult &)> &callback) {
+		const QByteArray body = form.toString(QUrl::FullyEncoded).toUtf8();
+		QList<QPair<QByteArray, QByteArray>> headers = {
+			{"Content-Type", "application/x-www-form-urlencoded"},
+		};
+		winHttpRequestJsonAsync(&dialog, "POST", url, body, headers, callback);
 	};
 
 	std::function<void()> pollForToken;
@@ -1585,22 +1730,21 @@ void configureTwitchApiCallback(void *)
 		form.addQueryItem("device_code", deviceCode);
 		form.addQueryItem("grant_type", kTwitchDeviceGrantType);
 		postOAuthForm(QUrl("https://id.twitch.tv/oauth2/token"), form,
-			      [&](int statusCode, const QJsonObject &json) {
-				      if (statusCode == 400 && json.value("message").toString() == "authorization_pending")
+			      [&](const HttpJsonResult &result) {
+				      if (result.statusCode == 400 && result.json.value("message").toString() == "authorization_pending")
 					      return;
-				      if (statusCode < 200 || statusCode >= 300) {
+				      if (!result.error.isEmpty() || result.statusCode < 200 || result.statusCode >= 300) {
 					      pollTimer.stop();
-					      const QString message = json.value("message").toString("Unbekannter Twitch-Fehler");
-					      statusLabel->setText("Twitch-Verbindung konnte nicht abgeschlossen werden: " + message);
+					      statusLabel->setText("Twitch-Verbindung konnte nicht abgeschlossen werden: " + httpErrorMessage(result));
 					      connectButton->setEnabled(true);
 					      return;
 				      }
 
 				      TwitchApiSettings updated;
 				      updated.clientId = activeClientId;
-				      updated.accessToken = normalizedAccessToken(json.value("access_token").toString());
-				      updated.refreshToken = json.value("refresh_token").toString();
-				      const int expiresIn = json.value("expires_in").toInt();
+				      updated.accessToken = normalizedAccessToken(result.json.value("access_token").toString());
+				      updated.refreshToken = result.json.value("refresh_token").toString();
+				      const int expiresIn = result.json.value("expires_in").toInt();
 				      updated.accessTokenExpiresAt = expiresIn > 0 ? QDateTime::currentSecsSinceEpoch() + expiresIn - 60 : 0;
 				      saveTwitchApiSettings(updated);
 				      pollTimer.stop();
@@ -1629,19 +1773,18 @@ void configureTwitchApiCallback(void *)
 		form.addQueryItem("client_id", activeClientId);
 		form.addQueryItem("scopes", kTwitchOAuthScopes);
 		postOAuthForm(QUrl("https://id.twitch.tv/oauth2/device"), form,
-			      [&](int statusCode, const QJsonObject &json) {
-				      if (statusCode < 200 || statusCode >= 300) {
-					      const QString message = json.value("message").toString("Unbekannter Twitch-Fehler");
-					      statusLabel->setText("Twitch-Verbindung konnte nicht gestartet werden: " + message);
+			      [&](const HttpJsonResult &result) {
+				      if (!result.error.isEmpty() || result.statusCode < 200 || result.statusCode >= 300) {
+					      statusLabel->setText("Twitch-Verbindung konnte nicht gestartet werden: " + httpErrorMessage(result));
 					      connectButton->setEnabled(true);
 					      return;
 				      }
 
-				      deviceCode = json.value("device_code").toString();
-				      userCode = json.value("user_code").toString();
-				      verificationUri = json.value("verification_uri").toString();
-				      const int expiresIn = json.value("expires_in").toInt(1800);
-				      pollIntervalMs = qMax(1000, json.value("interval").toInt(5) * 1000);
+				      deviceCode = result.json.value("device_code").toString();
+				      userCode = result.json.value("user_code").toString();
+				      verificationUri = result.json.value("verification_uri").toString();
+				      const int expiresIn = result.json.value("expires_in").toInt(1800);
+				      pollIntervalMs = qMax(1000, result.json.value("interval").toInt(5) * 1000);
 				      expiresAt = QDateTime::currentSecsSinceEpoch() + expiresIn;
 
 				      codeLabel->setText("Code: " + userCode);
