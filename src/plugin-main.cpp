@@ -15,8 +15,11 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPaintEvent>
+#include <QPen>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSettings>
@@ -28,6 +31,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
 #include <util/config-file.h>
@@ -131,6 +135,24 @@ void saveHighlightStyle(const HighlightStyle &style)
 	settings.setValue("outlineColor", style.outlineColor);
 	settings.setValue("outlinePixels", style.outlinePixels);
 	settings.endGroup();
+	settings.endGroup();
+	settings.sync();
+}
+
+bool loadDockRestoreEnabled()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	const bool enabled = settings.value("restoreDock", true).toBool();
+	settings.endGroup();
+	return enabled;
+}
+
+void saveDockRestoreEnabled(bool enabled)
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.beginGroup(kSettingsGroup);
+	settings.setValue("restoreDock", enabled);
 	settings.endGroup();
 	settings.sync();
 }
@@ -895,11 +917,6 @@ bool openChatDock(bool prompt)
 	return true;
 }
 
-void openChatDockCallback(void *)
-{
-	openChatDock(true);
-}
-
 void setChannelCallback(void *)
 {
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
@@ -948,6 +965,52 @@ void highlightSettingsCallback(void *)
 	if (dock)
 		static_cast<WebViewChatWidget *>(dock)->applyHighlightStyle();
 }
+
+void showControlDialog(void *)
+{
+	QDialog dialog(QApplication::activeWindow());
+	dialog.setWindowTitle("BSTTC");
+	dialog.setMinimumWidth(360);
+
+	auto *layout = new QVBoxLayout(&dialog);
+
+	auto *restoreDockCheck = new QCheckBox("Dock beim OBS-Start öffnen", &dialog);
+	restoreDockCheck->setChecked(loadDockRestoreEnabled());
+	layout->addWidget(restoreDockCheck);
+
+	auto *openDockButton = new QPushButton("Dock öffnen", &dialog);
+	auto *channelButton = new QPushButton("Kanal festlegen", &dialog);
+	auto *highlightButton = new QPushButton("Hervorhebung einstellen", &dialog);
+	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
+
+	layout->addWidget(openDockButton);
+	layout->addWidget(channelButton);
+	layout->addWidget(highlightButton);
+	layout->addWidget(testButton);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+	layout->addWidget(buttons);
+
+	QObject::connect(restoreDockCheck, &QCheckBox::toggled, [](bool checked) { saveDockRestoreEnabled(checked); });
+	QObject::connect(openDockButton, &QPushButton::clicked, [&dialog]() {
+		if (!openChatDock(true))
+			QMessageBox::warning(&dialog, "BSTTC", "Das Dock konnte nicht geöffnet werden.");
+	});
+	QObject::connect(channelButton, &QPushButton::clicked, []() { setChannelCallback(nullptr); });
+	QObject::connect(highlightButton, &QPushButton::clicked, []() { highlightSettingsCallback(nullptr); });
+	QObject::connect(testButton, &QPushButton::clicked, []() { testHighlightCallback(nullptr); });
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+	dialog.exec();
+}
+
+void frontendEventCallback(enum obs_frontend_event event, void *)
+{
+	if (event != OBS_FRONTEND_EVENT_FINISHED_LOADING || !loadDockRestoreEnabled())
+		return;
+
+	QTimer::singleShot(1000, []() { openChatDock(false); });
+}
 } // namespace
 
 bool obs_module_load(void)
@@ -956,10 +1019,8 @@ bool obs_module_load(void)
 	blog(LOG_WARNING, "[bsttc] WebView2 dock is Windows-only");
 	return false;
 #else
-	obs_frontend_add_tools_menu_item("BSTTC", openChatDockCallback, nullptr);
-	obs_frontend_add_tools_menu_item("BSTTC Kanal festlegen", setChannelCallback, nullptr);
-	obs_frontend_add_tools_menu_item("BSTTC Hervorhebung", highlightSettingsCallback, nullptr);
-	obs_frontend_add_tools_menu_item("BSTTC Test-Hervorhebung", testHighlightCallback, nullptr);
+	obs_frontend_add_tools_menu_item("BSTTC", showControlDialog, nullptr);
+	obs_frontend_add_event_callback(frontendEventCallback, nullptr);
 	blog(LOG_INFO, "[bsttc] loaded");
 	return true;
 #endif
@@ -967,6 +1028,7 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	obs_frontend_remove_event_callback(frontendEventCallback, nullptr);
 	if (dock)
 		obs_frontend_remove_dock(kDockId);
 	dock = nullptr;
