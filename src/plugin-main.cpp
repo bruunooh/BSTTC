@@ -51,6 +51,7 @@ constexpr auto *kDockId = "bsttc_twitch_chat";
 constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
+bool webViewStartupAllowed = false;
 
 struct HighlightStyle {
 	bool bold = true;
@@ -287,7 +288,19 @@ public:
 		if (webview) {
 			const std::wstring url = chatUrl();
 			webview->Navigate(url.c_str());
+		} else if (webViewStartupAllowed && isVisible()) {
+			ensureWebViewStarted();
 		}
+#endif
+	}
+
+	void ensureWebViewStarted()
+	{
+#ifdef _WIN32
+		if (!webViewStartupAllowed || !isVisible())
+			return;
+
+		QTimer::singleShot(0, this, [this]() { initialize(); });
 #endif
 	}
 
@@ -366,7 +379,7 @@ protected:
 	void showEvent(QShowEvent *event) override
 	{
 		QWidget::showEvent(event);
-		QTimer::singleShot(0, this, [this]() { initialize(); });
+		ensureWebViewStarted();
 	}
 
 	void resizeEvent(QResizeEvent *event) override
@@ -986,7 +999,14 @@ void frontendEventCallback(enum obs_frontend_event event, void *)
 	if (event != OBS_FRONTEND_EVENT_FINISHED_LOADING)
 		return;
 
-	QTimer::singleShot(1000, []() { registerChatDock(false, false); });
+	webViewStartupAllowed = true;
+	QTimer::singleShot(1000, []() {
+		if (!registerChatDock(false, false))
+			return;
+
+		if (dock)
+			static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
+	});
 }
 } // namespace
 
@@ -1006,6 +1026,7 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	webViewStartupAllowed = false;
 	obs_frontend_remove_event_callback(frontendEventCallback, nullptr);
 	if (dock)
 		obs_frontend_remove_dock(kDockId);
