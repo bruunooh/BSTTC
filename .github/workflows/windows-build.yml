@@ -69,7 +69,7 @@ jobs:
           target: x64
           config: RelWithDebInfo
         env:
-          CMAKE_ARGS: "-DWEBVIEW2_SDK_DIR=${{ env.WEBVIEW2_SDK_DIR }}"
+          CMAKE_ARGS: "-DWEBVIEW2_SDK_DIR=${{ env.WEBVIEW2_SDK_DIR }} -DBSTTC_TWITCH_CLIENT_ID=${{ secrets.BSTTC_TWITCH_CLIENT_ID }}"
 
       - name: Package plugin
         uses: ./.github/actions/package-plugin

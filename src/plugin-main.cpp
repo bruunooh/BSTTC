@@ -5,6 +5,9 @@
 #include <QCheckBox>
 #include <QColor>
 #include <QColorDialog>
+#include <QClipboard>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -53,6 +56,10 @@
 #include <functional>
 #include <string>
 
+#ifndef BSTTC_TWITCH_CLIENT_ID
+#define BSTTC_TWITCH_CLIENT_ID ""
+#endif
+
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-shared-chat-highlighter", "en-US")
 
@@ -62,6 +69,7 @@ constexpr auto *kStatsDockId = "bsttc_stream_together_stats";
 constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
+constexpr auto *kTwitchDeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
 constexpr int kAutoLoadDelayMs = 10000;
 constexpr int kAutoLoadCrashGuardClearMs = 60000;
 bool webViewStartupAllowed = false;
@@ -82,6 +90,8 @@ struct HighlightStyle {
 struct TwitchApiSettings {
 	QString clientId;
 	QString accessToken;
+	QString refreshToken;
+	qint64 accessTokenExpiresAt = 0;
 };
 
 bool validColor(const QString &value)
@@ -225,6 +235,11 @@ QString normalizedAccessToken(QString value)
 	return value.trimmed();
 }
 
+QString builtInTwitchClientId()
+{
+	return QString::fromUtf8(BSTTC_TWITCH_CLIENT_ID).trimmed();
+}
+
 TwitchApiSettings loadTwitchApiSettings()
 {
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
@@ -232,7 +247,11 @@ TwitchApiSettings loadTwitchApiSettings()
 	settings.beginGroup("api");
 	TwitchApiSettings apiSettings;
 	apiSettings.clientId = settings.value("clientId").toString().trimmed();
+	if (apiSettings.clientId.isEmpty())
+		apiSettings.clientId = builtInTwitchClientId();
 	apiSettings.accessToken = normalizedAccessToken(settings.value("accessToken").toString());
+	apiSettings.refreshToken = settings.value("refreshToken").toString().trimmed();
+	apiSettings.accessTokenExpiresAt = settings.value("accessTokenExpiresAt", 0).toLongLong();
 	settings.endGroup();
 	settings.endGroup();
 	return apiSettings;
@@ -245,6 +264,8 @@ void saveTwitchApiSettings(const TwitchApiSettings &apiSettings)
 	settings.beginGroup("api");
 	settings.setValue("clientId", apiSettings.clientId.trimmed());
 	settings.setValue("accessToken", normalizedAccessToken(apiSettings.accessToken));
+	settings.setValue("refreshToken", apiSettings.refreshToken.trimmed());
+	settings.setValue("accessTokenExpiresAt", apiSettings.accessTokenExpiresAt);
 	settings.endGroup();
 	settings.endGroup();
 	settings.sync();
@@ -879,7 +900,7 @@ public:
 		auto *buttonLayout = new QHBoxLayout(buttonRow);
 		buttonLayout->setContentsMargins(0, 0, 0, 0);
 		auto *refreshButton = new QPushButton("Aktualisieren", this);
-		auto *settingsButton = new QPushButton("API", this);
+		auto *settingsButton = new QPushButton("Verbinden", this);
 		buttonLayout->addWidget(refreshButton);
 		buttonLayout->addWidget(settingsButton);
 
@@ -902,7 +923,7 @@ public:
 	{
 		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
 		if (apiSettings.clientId.isEmpty() || apiSettings.accessToken.isEmpty()) {
-			renderEmpty("Twitch API nicht verbunden. Im BSTTC-Menü API einrichten.");
+			renderEmpty("Twitch nicht verbunden. Im BSTTC-Menü verbinden.");
 			return;
 		}
 
@@ -992,15 +1013,84 @@ private:
 		return url;
 	}
 
-	void getJson(const QUrl &url, const std::function<void(const QJsonObject &)> &callback)
+	bool tokenNeedsRefresh(const TwitchApiSettings &apiSettings) const
+	{
+		if (apiSettings.accessToken.isEmpty())
+			return false;
+		if (apiSettings.accessTokenExpiresAt <= 0)
+			return false;
+		return QDateTime::currentSecsSinceEpoch() >= apiSettings.accessTokenExpiresAt;
+	}
+
+	void postForm(const QUrl &url, const QUrlQuery &form, const std::function<void(int, const QJsonObject &)> &callback)
+	{
+		QNetworkRequest request(url);
+		request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+		const QByteArray body = form.toString(QUrl::FullyEncoded).toUtf8();
+		QNetworkReply *reply = network.post(request, body);
+		QObject::connect(reply, &QNetworkReply::finished, this, [reply, callback]() {
+			const QByteArray responseBody = reply->readAll();
+			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			reply->deleteLater();
+			callback(statusCode, QJsonDocument::fromJson(responseBody).object());
+		});
+	}
+
+	void refreshAccessToken(const TwitchApiSettings &apiSettings, const std::function<void(TwitchApiSettings)> &callback)
+	{
+		if (apiSettings.clientId.isEmpty() || apiSettings.refreshToken.isEmpty()) {
+			renderEmpty("Twitch Verbindung abgelaufen. Bitte erneut verbinden.");
+			return;
+		}
+
+		QUrlQuery form;
+		form.addQueryItem("client_id", apiSettings.clientId);
+		form.addQueryItem("grant_type", "refresh_token");
+		form.addQueryItem("refresh_token", apiSettings.refreshToken);
+		postForm(QUrl("https://id.twitch.tv/oauth2/token"), form, [this, apiSettings, callback](int statusCode, const QJsonObject &json) {
+			if (statusCode < 200 || statusCode >= 300) {
+				renderEmpty("Twitch Verbindung abgelaufen. Bitte erneut verbinden.");
+				return;
+			}
+
+			TwitchApiSettings updated = apiSettings;
+			updated.accessToken = normalizedAccessToken(json.value("access_token").toString());
+			const QString refreshToken = json.value("refresh_token").toString();
+			if (!refreshToken.isEmpty())
+				updated.refreshToken = refreshToken;
+			const int expiresIn = json.value("expires_in").toInt();
+			updated.accessTokenExpiresAt = expiresIn > 0 ? QDateTime::currentSecsSinceEpoch() + expiresIn - 60 : 0;
+			saveTwitchApiSettings(updated);
+			callback(updated);
+		});
+	}
+
+	void withAccessToken(const std::function<void(TwitchApiSettings)> &callback)
 	{
 		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
-		QNetworkRequest request(url);
-		request.setRawHeader("Client-Id", apiSettings.clientId.toUtf8());
-		request.setRawHeader("Authorization", ("Bearer " + apiSettings.accessToken).toUtf8());
+		if (apiSettings.clientId.isEmpty() || apiSettings.accessToken.isEmpty()) {
+			renderEmpty("Twitch nicht verbunden. Im BSTTC-Menü verbinden.");
+			return;
+		}
 
-		QNetworkReply *reply = network.get(request);
-		QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, callback]() {
+		if (tokenNeedsRefresh(apiSettings)) {
+			setStatus("Twitch Token wird erneuert...");
+			refreshAccessToken(apiSettings, callback);
+			return;
+		}
+
+		callback(apiSettings);
+	}
+
+	void getJson(const QUrl &url, const std::function<void(const QJsonObject &)> &callback)
+	{
+		withAccessToken([this, url, callback](const TwitchApiSettings &apiSettings) {
+			QNetworkRequest request(url);
+			request.setRawHeader("Client-Id", apiSettings.clientId.toUtf8());
+			request.setRawHeader("Authorization", ("Bearer " + apiSettings.accessToken).toUtf8());
+
+			QNetworkReply *reply = network.get(request);
+			QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, callback]() {
 			const QByteArray body = reply->readAll();
 			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 			reply->deleteLater();
@@ -1017,6 +1107,7 @@ private:
 			}
 
 			callback(document.object());
+			});
 		});
 	}
 
@@ -1407,32 +1498,173 @@ void configureTwitchApiCallback(void *)
 	TwitchApiSettings apiSettings = loadTwitchApiSettings();
 
 	QDialog dialog(QApplication::activeWindow());
-	dialog.setWindowTitle("BSTTC Twitch API");
-	dialog.setMinimumWidth(420);
+	dialog.setWindowTitle("BSTTC Twitch verbinden");
+	dialog.setMinimumWidth(440);
 
-	auto *layout = new QFormLayout(&dialog);
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *statusLabel = new QLabel(&dialog);
+	statusLabel->setWordWrap(true);
+	auto *codeLabel = new QLabel("Code: -", &dialog);
+	QFont codeFont = codeLabel->font();
+	codeFont.setPointSize(codeFont.pointSize() + 7);
+	codeFont.setBold(true);
+	codeLabel->setFont(codeFont);
+	codeLabel->setAlignment(Qt::AlignCenter);
+
+	auto *connectButton = new QPushButton("Mit Twitch verbinden", &dialog);
+	auto *openButton = new QPushButton("Twitch-Seite öffnen", &dialog);
+	auto *copyButton = new QPushButton("Code kopieren", &dialog);
+	openButton->setEnabled(false);
+	copyButton->setEnabled(false);
+
+	auto *developerRow = new QWidget(&dialog);
+	auto *developerLayout = new QFormLayout(developerRow);
+	developerLayout->setContentsMargins(0, 6, 0, 0);
 	auto *clientIdInput = new QLineEdit(apiSettings.clientId, &dialog);
-	auto *tokenInput = new QLineEdit(apiSettings.accessToken, &dialog);
-	tokenInput->setEchoMode(QLineEdit::Password);
-	tokenInput->setPlaceholderText("OAuth/User Access Token");
+	clientIdInput->setPlaceholderText("nur nötig, wenn der Build keine Client-ID enthält");
+	developerLayout->addRow("Entwickler Client-ID", clientIdInput);
+	developerRow->setVisible(builtInTwitchClientId().isEmpty());
 
-	layout->addRow("Client-ID", clientIdInput);
-	layout->addRow("Access Token", tokenInput);
+	auto *buttonRow = new QWidget(&dialog);
+	auto *buttonLayout = new QHBoxLayout(buttonRow);
+	buttonLayout->setContentsMargins(0, 0, 0, 0);
+	buttonLayout->addWidget(connectButton);
+	buttonLayout->addWidget(openButton);
+	buttonLayout->addWidget(copyButton);
 
-	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-	layout->addRow(buttons);
-	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	layout->addWidget(statusLabel);
+	layout->addWidget(codeLabel);
+	layout->addWidget(buttonRow);
+	layout->addWidget(developerRow);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+	layout->addWidget(buttons);
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
-	if (dialog.exec() != QDialog::Accepted)
-		return;
+	QNetworkAccessManager network(&dialog);
+	QTimer pollTimer(&dialog);
+	QString deviceCode;
+	QString userCode;
+	QString verificationUri;
+	QString activeClientId;
+	int pollIntervalMs = 5000;
+	qint64 expiresAt = 0;
 
-	apiSettings.clientId = clientIdInput->text().trimmed();
-	apiSettings.accessToken = normalizedAccessToken(tokenInput->text());
-	saveTwitchApiSettings(apiSettings);
+	auto effectiveClientId = [&]() {
+		const QString builtIn = builtInTwitchClientId();
+		return builtIn.isEmpty() ? clientIdInput->text().trimmed() : builtIn;
+	};
 
-	if (statsDock)
-		statsDock->refresh();
+	auto postOAuthForm = [&](const QUrl &url, const QUrlQuery &form, const std::function<void(int, const QJsonObject &)> &callback) {
+		QNetworkRequest request(url);
+		request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+		QNetworkReply *reply = network.post(request, form.toString(QUrl::FullyEncoded).toUtf8());
+		QObject::connect(reply, &QNetworkReply::finished, &dialog, [reply, callback]() {
+			const QByteArray body = reply->readAll();
+			const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			reply->deleteLater();
+			callback(statusCode, QJsonDocument::fromJson(body).object());
+		});
+	};
+
+	std::function<void()> pollForToken;
+	pollForToken = [&]() {
+		if (deviceCode.isEmpty())
+			return;
+		if (QDateTime::currentSecsSinceEpoch() >= expiresAt) {
+			pollTimer.stop();
+			statusLabel->setText("Der Twitch-Code ist abgelaufen. Bitte erneut verbinden.");
+			connectButton->setEnabled(true);
+			return;
+		}
+
+		QUrlQuery form;
+		form.addQueryItem("client_id", activeClientId);
+		form.addQueryItem("scopes", "");
+		form.addQueryItem("device_code", deviceCode);
+		form.addQueryItem("grant_type", kTwitchDeviceGrantType);
+		postOAuthForm(QUrl("https://id.twitch.tv/oauth2/token"), form,
+			      [&](int statusCode, const QJsonObject &json) {
+				      if (statusCode == 400 && json.value("message").toString() == "authorization_pending")
+					      return;
+				      if (statusCode < 200 || statusCode >= 300) {
+					      pollTimer.stop();
+					      statusLabel->setText("Twitch-Verbindung konnte nicht abgeschlossen werden.");
+					      connectButton->setEnabled(true);
+					      return;
+				      }
+
+				      TwitchApiSettings updated;
+				      updated.clientId = activeClientId;
+				      updated.accessToken = normalizedAccessToken(json.value("access_token").toString());
+				      updated.refreshToken = json.value("refresh_token").toString();
+				      const int expiresIn = json.value("expires_in").toInt();
+				      updated.accessTokenExpiresAt = expiresIn > 0 ? QDateTime::currentSecsSinceEpoch() + expiresIn - 60 : 0;
+				      saveTwitchApiSettings(updated);
+				      pollTimer.stop();
+				      statusLabel->setText("Twitch ist verbunden.");
+				      if (statsDock)
+					      statsDock->refresh();
+				      QTimer::singleShot(800, &dialog, &QDialog::accept);
+			      });
+	};
+
+	QObject::connect(&pollTimer, &QTimer::timeout, &dialog, [&]() { pollForToken(); });
+
+	QObject::connect(connectButton, &QPushButton::clicked, &dialog, [&]() {
+		activeClientId = effectiveClientId();
+		if (activeClientId.isEmpty()) {
+			statusLabel->setText("Dieser Build enthält noch keine Twitch Client-ID.");
+			return;
+		}
+
+		connectButton->setEnabled(false);
+		openButton->setEnabled(false);
+		copyButton->setEnabled(false);
+		statusLabel->setText("Twitch-Verbindung wird gestartet...");
+
+		QUrlQuery form;
+		form.addQueryItem("client_id", activeClientId);
+		form.addQueryItem("scopes", "");
+		postOAuthForm(QUrl("https://id.twitch.tv/oauth2/device"), form,
+			      [&](int statusCode, const QJsonObject &json) {
+				      if (statusCode < 200 || statusCode >= 300) {
+					      statusLabel->setText("Twitch-Verbindung konnte nicht gestartet werden.");
+					      connectButton->setEnabled(true);
+					      return;
+				      }
+
+				      deviceCode = json.value("device_code").toString();
+				      userCode = json.value("user_code").toString();
+				      verificationUri = json.value("verification_uri").toString();
+				      const int expiresIn = json.value("expires_in").toInt(1800);
+				      pollIntervalMs = qMax(1000, json.value("interval").toInt(5) * 1000);
+				      expiresAt = QDateTime::currentSecsSinceEpoch() + expiresIn;
+
+				      codeLabel->setText("Code: " + userCode);
+				      statusLabel->setText("Bestätige den Code auf der Twitch-Seite. BSTTC wartet automatisch.");
+				      openButton->setEnabled(!verificationUri.isEmpty());
+				      copyButton->setEnabled(!userCode.isEmpty());
+				      if (!verificationUri.isEmpty())
+					      QDesktopServices::openUrl(QUrl(verificationUri));
+				      pollTimer.start(pollIntervalMs);
+				      pollForToken();
+			      });
+	});
+
+	QObject::connect(openButton, &QPushButton::clicked, &dialog, [&]() {
+		if (!verificationUri.isEmpty())
+			QDesktopServices::openUrl(QUrl(verificationUri));
+	});
+	QObject::connect(copyButton, &QPushButton::clicked, &dialog, [&]() {
+		if (!userCode.isEmpty())
+			QApplication::clipboard()->setText(userCode);
+	});
+
+	const bool connected = !apiSettings.accessToken.isEmpty();
+	statusLabel->setText(connected ? "Twitch ist verbunden. Du kannst die Verbindung bei Bedarf erneuern."
+				       : "Ein Klick startet die Twitch-Verbindung.");
+	dialog.exec();
 }
 
 void scheduleAutomaticChatLoad()
@@ -1485,7 +1717,7 @@ void showControlDialog(void *)
 	auto *highlightButton = new QPushButton("Hervorhebung einstellen", &dialog);
 	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
 	auto *statsButton = new QPushButton("Stats-Dock anzeigen", &dialog);
-	auto *apiButton = new QPushButton("Twitch API einrichten", &dialog);
+	auto *apiButton = new QPushButton("Twitch verbinden", &dialog);
 	auto *autoLoadCheck = new QCheckBox("Chat nach OBS-Start automatisch laden", &dialog);
 	autoLoadCheck->setChecked(loadAutoLoadChatEnabled());
 
