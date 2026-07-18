@@ -864,7 +864,7 @@ bool editHighlightStyle(QWidget *parent, HighlightStyle &style)
 	return true;
 }
 
-bool registerChatDock(bool prompt)
+bool registerChatDock(bool prompt, bool reveal)
 {
 	if (!QApplication::instance()) {
 		blog(LOG_WARNING, "[bsttc] Qt application instance not available");
@@ -872,8 +872,10 @@ bool registerChatDock(bool prompt)
 	}
 
 	if (dock) {
-		dock->show();
-		dock->raise();
+		if (reveal) {
+			dock->show();
+			dock->raise();
+		}
 		return true;
 	}
 
@@ -897,7 +899,8 @@ bool registerChatDock(bool prompt)
 		return false;
 	}
 
-	dock->show();
+	if (reveal)
+		dock->show();
 	return true;
 }
 
@@ -926,13 +929,13 @@ void setChannelCallback(void *)
 		return;
 	}
 
-	if (registerChatDock(false))
+	if (registerChatDock(false, true))
 		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
 }
 
 void testHighlightCallback(void *)
 {
-	if (!dock && !registerChatDock(true))
+	if (!dock && !registerChatDock(true, true))
 		return;
 
 	static_cast<WebViewChatWidget *>(dock)->testHighlight();
@@ -983,7 +986,7 @@ void frontendEventCallback(enum obs_frontend_event event, void *)
 	if (event != OBS_FRONTEND_EVENT_FINISHED_LOADING)
 		return;
 
-	QTimer::singleShot(1000, []() { registerChatDock(false); });
+	QTimer::singleShot(1000, []() { registerChatDock(false, false); });
 }
 } // namespace
 
@@ -994,6 +997,7 @@ bool obs_module_load(void)
 	return false;
 #else
 	obs_frontend_add_tools_menu_item("BSTTC", showControlDialog, nullptr);
+	registerChatDock(false, false);
 	obs_frontend_add_event_callback(frontendEventCallback, nullptr);
 	blog(LOG_INFO, "[bsttc] loaded");
 	return true;
