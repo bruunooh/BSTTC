@@ -18,7 +18,7 @@ BSTTC registers its dock automatically when OBS starts. Open it through OBS unde
 
 Open `Tools` -> `BSTTC` to open the control window. From there you can load the chat into the dock, set the Twitch channel, configure the highlight style, and run the highlight test.
 
-By default, BSTTC loads the chat automatically 15 seconds after OBS reports that startup has finished, but only if the dock is visible. If that automatic load prevents OBS from completing startup, BSTTC skips the automatic load once on the next launch so you can still open OBS and use `Chat laden` manually. You can toggle the automatic load in the BSTTC control window.
+By default, BSTTC loads the chat automatically 10 seconds after OBS reports that startup has finished, but only if the dock is visible. During that delay and the WebView2 startup, the dock shows `Loading...`. If that automatic load prevents OBS from completing startup, BSTTC skips the automatic load once on the next launch so you can still open OBS and use `Chat laden` manually. You can toggle the automatic load in the BSTTC control window.
 
 The dock uses the saved Twitch channel name when present. If no channel has been saved yet, set it once through `Tools` -> `BSTTC` -> `Kanal festlegen`.
 

@@ -51,7 +51,7 @@ constexpr auto *kDockId = "bsttc_twitch_chat";
 constexpr auto *kSettingsGroup = "bsttc";
 constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
-constexpr int kAutoLoadDelayMs = 15000;
+constexpr int kAutoLoadDelayMs = 10000;
 constexpr int kAutoLoadCrashGuardClearMs = 60000;
 bool webViewStartupAllowed = false;
 
@@ -330,6 +330,13 @@ public:
 	{
 		setAttribute(Qt::WA_NativeWindow);
 		setMinimumSize(240, 320);
+
+		loadingLabel = new QLabel("Loading...", this);
+		loadingLabel->setAlignment(Qt::AlignCenter);
+		loadingLabel->setStyleSheet(
+			"QLabel { background: #0e0e10; color: #efeff1; font-size: 14px; font-weight: 600; }");
+		loadingLabel->setGeometry(rect());
+		loadingLabel->hide();
 	}
 
 	~WebViewChatWidget() override
@@ -360,8 +367,19 @@ public:
 		if (!webViewStartupAllowed || !isVisible())
 			return;
 
+		showLoadingPlaceholder();
 		QTimer::singleShot(0, this, [this]() { initialize(); });
 #endif
+	}
+
+	void showLoadingPlaceholder()
+	{
+		if (initialized)
+			return;
+
+		loadingLabel->setGeometry(rect());
+		loadingLabel->show();
+		loadingLabel->raise();
 	}
 
 	void applyHighlightStyle()
@@ -444,6 +462,8 @@ protected:
 	void resizeEvent(QResizeEvent *event) override
 	{
 		QWidget::resizeEvent(event);
+		if (loadingLabel)
+			loadingLabel->setGeometry(rect());
 		updateBounds();
 	}
 
@@ -451,6 +471,7 @@ private:
 	QString channel;
 	bool initializing = false;
 	bool initialized = false;
+	QLabel *loadingLabel = nullptr;
 
 #ifdef _WIN32
 	Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment;
@@ -671,6 +692,8 @@ private:
 
 								initialized = true;
 								initializing = false;
+								if (loadingLabel)
+									loadingLabel->hide();
 								return S_OK;
 							})
 							.Get());
@@ -1031,6 +1054,9 @@ void scheduleAutomaticChatLoad()
 		blog(LOG_WARNING, "[bsttc] Skipped automatic chat load after previous startup did not complete");
 		return;
 	}
+
+	if (dock && dock->isVisible())
+		static_cast<WebViewChatWidget *>(dock)->showLoadingPlaceholder();
 
 	QTimer::singleShot(kAutoLoadDelayMs, []() {
 		registerChatDock(false, false);
