@@ -75,7 +75,8 @@ constexpr auto *kHighlightClass = "bsttc-from-this-channel";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
 constexpr auto *kTwitchDeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
 constexpr auto *kTwitchOAuthScopes = "chat:read";
-constexpr int kAutoLoadDelayMs = 10000;
+constexpr int kAutoLoadDelayMs = 15000;
+constexpr int kAutoLoadRetryDelayMs = 5000;
 constexpr int kAutoLoadCrashGuardClearMs = 60000;
 bool webViewStartupAllowed = false;
 
@@ -599,11 +600,12 @@ public:
 #endif
 	}
 
-	void showLoadingPlaceholder()
+	void showLoadingPlaceholder(const QString &message = "Loading...")
 	{
 		if (initialized)
 			return;
 
+		loadingLabel->setText(message);
 		loadingLabel->setGeometry(rect());
 		loadingLabel->show();
 		loadingLabel->raise();
@@ -1846,6 +1848,37 @@ void configureTwitchApiCallback(void *)
 	dialog.exec();
 }
 
+bool obsIsWaitingForInput()
+{
+	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+		return true;
+
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		if (widget && widget->isVisible() && widget->isModal())
+			return true;
+	}
+
+	return false;
+}
+
+void tryAutomaticChatLoad()
+{
+	registerChatDock(false, false);
+	if (!dock || !dock->isVisible())
+		return;
+
+	auto *chatDock = static_cast<WebViewChatWidget *>(dock);
+	if (obsIsWaitingForInput()) {
+		chatDock->showLoadingPlaceholder("Warte auf OBS...");
+		QTimer::singleShot(kAutoLoadRetryDelayMs, []() { tryAutomaticChatLoad(); });
+		return;
+	}
+
+	armAutoLoadCrashGuard();
+	chatDock->ensureWebViewStarted();
+	QTimer::singleShot(kAutoLoadCrashGuardClearMs, []() { clearAutoLoadCrashGuard(); });
+}
+
 void scheduleAutomaticChatLoad()
 {
 	if (!loadAutoLoadChatEnabled())
@@ -1857,17 +1890,9 @@ void scheduleAutomaticChatLoad()
 	}
 
 	if (dock && dock->isVisible())
-		static_cast<WebViewChatWidget *>(dock)->showLoadingPlaceholder();
+		static_cast<WebViewChatWidget *>(dock)->showLoadingPlaceholder("Loading...");
 
-	QTimer::singleShot(kAutoLoadDelayMs, []() {
-		registerChatDock(false, false);
-		if (!dock || !dock->isVisible())
-			return;
-
-		armAutoLoadCrashGuard();
-		static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
-		QTimer::singleShot(kAutoLoadCrashGuardClearMs, []() { clearAutoLoadCrashGuard(); });
-	});
+	QTimer::singleShot(kAutoLoadDelayMs, []() { tryAutomaticChatLoad(); });
 }
 
 void highlightSettingsCallback(void *)
