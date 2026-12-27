@@ -82,6 +82,7 @@ constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
 constexpr auto *kTwitchDeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
 constexpr auto *kTwitchOAuthScopes = "chat:read";
 constexpr int kAutoLoadRetryDelayMs = 5000;
+constexpr int kBrowserStartRetryDelayMs = 500;
 constexpr int kAutoLoadCrashGuardClearMs = 60000;
 constexpr int kTestScriptResetMs = 15000;
 constexpr int kHttpTimeoutMs = 10000;
@@ -795,6 +796,25 @@ QString highlightTestScript()
 	return QString::fromUtf8(script).arg(QString::fromUtf8(kTestAttribute));
 }
 
+QString configString(config_t *config, const char *section, const char *name)
+{
+	if (!config)
+		return {};
+
+	const char *value = config_get_string(config, section, name);
+	return value ? QString::fromUtf8(value) : QString();
+}
+
+// OBS keeps the Twitch login of its own chat dock in one cookie store per profile. Using the same store
+// signs the user in here as well. The path must match InitPanelCookieManager() in OBS.
+QCefCookieManager *createObsCookieManager()
+{
+	const QString cookieId = configString(obs_frontend_get_profile_config(), "Panels", "CookieId");
+	if (cookieId.isEmpty())
+		return nullptr;
+	return browserPanels->create_cookie_manager("obs_profile_cookies/" + cookieId.toStdString());
+}
+
 // Hosts Twitch's popout chat in the browser that ships with OBS (obs-browser).
 class ChatDockWidget final : public QWidget {
 public:
@@ -831,7 +851,7 @@ public:
 	// Loads the chat, or loads it again if the dock shows another page by now.
 	bool loadChat(const QString &extraScript = QString())
 	{
-		if (!startupFinished)
+		if (!startupFinished || releasingBrowser)
 			return false;
 
 		if (channel.isEmpty())
@@ -848,7 +868,22 @@ public:
 
 		if (!browserPanels)
 			browserPanels = obs_browser_init_panel();
-		browser = browserPanels ? browserPanels->create_widget(this, chatUrl()) : nullptr;
+		if (browserPanels && !browserPanels->init_browser()) {
+			// The cookie store is only available once the OBS browser is running.
+			placeholderLabel->setText("Der OBS-Browser startet...");
+			if (!browserStartPending) {
+				browserStartPending = true;
+				QTimer::singleShot(kBrowserStartRetryDelayMs, this, [this, extraScript]() {
+					browserStartPending = false;
+					loadChat(extraScript);
+				});
+			}
+			return true;
+		}
+
+		if (browserPanels && !cookies)
+			cookies = createObsCookieManager();
+		browser = browserPanels ? browserPanels->create_widget(this, chatUrl(), cookies) : nullptr;
 		if (!browser) {
 			placeholderLabel->setText("Der OBS-Browser ist nicht verfügbar.\nBitte das Plugin obs-browser aktivieren.");
 			blog(LOG_WARNING, "[bsttc] obs-browser is not available, chat cannot be shown");
@@ -933,8 +968,21 @@ public:
 	void closeChat()
 	{
 		autoLoadBlocked = true;
-		delete browser;
-		browser = nullptr;
+		releaseBrowser();
+	}
+
+	// Every OBS profile has its own Twitch login, so the chat is closed and loaded again.
+	void profileChanging()
+	{
+		reloadAfterProfileChange = browser != nullptr;
+		releaseBrowser();
+	}
+
+	void profileChanged()
+	{
+		if (reloadAfterProfileChange)
+			loadChat();
+		reloadAfterProfileChange = false;
 	}
 
 protected:
@@ -944,14 +992,46 @@ protected:
 		QTimer::singleShot(0, this, [this]() { autoLoadChat(); });
 	}
 
+	bool event(QEvent *event) override
+	{
+		// OBS sends this when the user closes the dock. Closing destroys the native window of the browser,
+		// and using that browser afterwards would crash OBS.
+		if (event->type() == static_cast<QEvent::Type>(QEvent::User + QEvent::Close))
+			releaseBrowser();
+		return QWidget::event(event);
+	}
+
 private:
 	QString channel;
 	QVBoxLayout *layout = nullptr;
 	QWidget *placeholder = nullptr;
 	QLabel *placeholderLabel = nullptr;
 	QCefWidget *browser = nullptr;
+	QCefCookieManager *cookies = nullptr;
 	bool autoLoadBlocked = false;
 	bool autoLoadPending = false;
+	bool browserStartPending = false;
+	bool reloadAfterProfileChange = false;
+	bool releasingBrowser = false;
+
+	void releaseBrowser()
+	{
+		if (releasingBrowser)
+			return;
+
+		// Deleting the browser runs an event loop until it is closed, so nothing may use or load it meanwhile.
+		releasingBrowser = true;
+		QCefWidget *closingBrowser = browser;
+		browser = nullptr;
+		delete closingBrowser;
+		releasingBrowser = false;
+		if (cookies)
+			cookies->FlushStore();
+		delete cookies;
+		cookies = nullptr;
+		placeholderLabel->setText("Der Chat ist noch nicht geladen.");
+		placeholder->show();
+	}
 
 	std::string chatUrl() const
 	{
@@ -987,15 +1067,6 @@ bool validLogin(const QString &login)
 {
 	static const QRegularExpression pattern("\\A[a-z0-9_]{1,25}\\z");
 	return pattern.match(login).hasMatch();
-}
-
-QString configString(config_t *config, const char *section, const char *name)
-{
-	if (!config)
-		return {};
-
-	const char *value = config_get_string(config, section, name);
-	return value ? QString::fromUtf8(value) : QString();
 }
 
 QString obsTwitchLogin()
@@ -1161,7 +1232,7 @@ private:
 	{
 		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
 		const bool connected = !apiSettings.clientId.isEmpty() && !apiSettings.accessToken.isEmpty();
-		setConnectionState(connected, connected ? "Twitch verbunden" : "Twitch nicht verbunden");
+		setConnectionState(connected, connected ? "Zuschauerzahlen verbunden" : "Zuschauerzahlen nicht verbunden");
 	}
 
 	void setConnectionState(bool connected, const QString &text)
@@ -2064,6 +2135,12 @@ void frontendEventCallback(enum obs_frontend_event event, void *)
 		} else if (dock) {
 			dock->autoLoadChat();
 		}
+	} else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGING) {
+		if (dock)
+			dock->profileChanging();
+	} else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGED) {
+		if (dock)
+			dock->profileChanged();
 	} else if (event == OBS_FRONTEND_EVENT_EXIT) {
 		// The browser has to be gone before OBS shuts obs-browser down.
 		startupFinished = false;

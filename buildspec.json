@@ -35,7 +35,7 @@
     },
     "name": "bsttc",
     "displayName": "BSTTC - Better Stream Together Twitch Chat-Plugin for OBS",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "author": "Manuel",
     "website": "https://github.com/bruunooh/BSTTC",
     "email": ""

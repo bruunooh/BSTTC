@@ -10,7 +10,7 @@ Please report security problems privately to the repository owner, not in a publ
 | --- | --- | --- |
 | Twitch access and refresh token of the stats dock (scope `chat:read`) | `settings.ini` in the application data folder | Encrypted for the current Windows user (DPAPI) |
 | Channel name, highlight style, emote choice | `settings.ini` | None needed |
-| Twitch login of the chat dock | Browser profile of OBS, shared with browser sources and custom docks | Managed by OBS |
+| Twitch login of the chat dock | Cookie store of the current OBS profile, shared with the Twitch docks of OBS, not with browser sources or custom docks | Managed by OBS |
 
 Tokens are never written to the OBS log. `Twitch trennen` (disconnect Twitch) deletes them and revokes the access token. To be sure that no login stays valid, also remove BSTTC on Twitch under Settings > Connections. The login of the chat dock ends when you sign out of Twitch in the dock.
 
