@@ -22,16 +22,18 @@ jobs:
 
     steps:
       - name: Checkout OBS plugin template
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: obsproject/obs-plugintemplate
-          ref: master
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc # master, 2025-12-09
           path: .
+          persist-credentials: false
 
       - name: Checkout BSTTC sources
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: bsttc-source
+          persist-credentials: false
 
       - name: Overlay BSTTC plugin files
         run: |
@@ -42,34 +44,11 @@ jobs:
           Remove-Item -Recurse -Force data -ErrorAction SilentlyContinue
           Copy-Item -Recurse -Force bsttc-source\data data
 
-      - name: Fill OBS source archive hash
-        run: |
-          $BuildSpec = Get-Content -Path buildspec.json -Raw | ConvertFrom-Json
-          $Version = $BuildSpec.dependencies.'obs-studio'.version
-          $ArchiveUrl = "$($BuildSpec.dependencies.'obs-studio'.baseUrl)/$Version.zip"
-          $ArchivePath = Join-Path $env:RUNNER_TEMP "obs-studio-$Version.zip"
-
-          Invoke-WebRequest -Uri $ArchiveUrl -OutFile $ArchivePath
-          $Hash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $BuildSpec.dependencies.'obs-studio'.hashes.'windows-x64' = $Hash
-          $BuildSpec | ConvertTo-Json -Depth 20 | Set-Content -Path buildspec.json -Encoding utf8
-
-      - name: Install WebView2 SDK
-        run: |
-          nuget install Microsoft.Web.WebView2 -Version 1.0.3537.50 -OutputDirectory .deps\webview2
-          $Package = Get-ChildItem .deps\webview2 -Directory -Filter 'Microsoft.Web.WebView2.*' | Select-Object -First 1
-          if (-not $Package) {
-            throw "Microsoft.Web.WebView2 package was not installed"
-          }
-          "WEBVIEW2_SDK_DIR=$($Package.FullName)" >> $env:GITHUB_ENV
-
       - name: Build plugin
         uses: ./.github/actions/build-plugin
         with:
           target: x64
           config: RelWithDebInfo
-        env:
-          CMAKE_ARGS: "-DWEBVIEW2_SDK_DIR=${{ env.WEBVIEW2_SDK_DIR }}"
 
       - name: Package plugin
         uses: ./.github/actions/package-plugin
@@ -80,7 +59,8 @@ jobs:
 
       - name: Create manual OBS install ZIP
         run: |
-          $Package = Get-ChildItem -Path release -Filter "bsttc-0.1.0-windows-x64.zip" | Select-Object -First 1
+          $Version = (Get-Content -Path buildspec.json -Raw | ConvertFrom-Json).version
+          $Package = Get-ChildItem -Path release -Filter "bsttc-$Version-windows-x64.zip" | Select-Object -First 1
           if (-not $Package) {
             throw "Packaged plugin ZIP not found"
           }
@@ -94,15 +74,21 @@ jobs:
             "$InstallPath\data\obs-plugins\bsttc\locale" | Out-Null
 
           Copy-Item -Force "$ExtractPath\bsttc\bin\64bit\bsttc.dll" "$InstallPath\obs-plugins\64bit\bsttc.dll"
-          Copy-Item -Force "$env:WEBVIEW2_SDK_DIR\runtimes\win-x64\native\WebView2Loader.dll" "$InstallPath\obs-plugins\64bit\WebView2Loader.dll"
           Copy-Item -Force "$ExtractPath\bsttc\data\locale\en-US.ini" "$InstallPath\data\obs-plugins\bsttc\locale\en-US.ini"
 
-          Compress-Archive -Force -Path "$InstallPath\*" -DestinationPath "release\BSTTC-OBS-manual-install-0.1.0.zip"
+          Compress-Archive -Force -Path "$InstallPath\*" -DestinationPath "release\BSTTC-OBS-manual-install-$Version.zip"
+
+      - name: Write checksums
+        run: |
+          $Sums = Get-ChildItem -Path release -Filter *.zip | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)`n" }
+          Set-Content -Path release\SHA256SUMS.txt -Value (-join $Sums) -NoNewline
 
       - name: Upload Windows package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bsttc-obs-32.1.2-windows-x64
           path: |
-            release/bsttc-0.1.0-windows-x64*.*
-            release/BSTTC-OBS-manual-install-0.1.0.zip
+            release/bsttc-*-windows-x64*.*
+            release/BSTTC-OBS-manual-install-*.zip
+            release/SHA256SUMS.txt

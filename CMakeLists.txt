@@ -20,32 +20,12 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
 
-set(WEBVIEW2_SDK_DIR "" CACHE PATH "Path to extracted Microsoft.Web.WebView2 NuGet package")
-
-if(WIN32)
-  if(NOT WEBVIEW2_SDK_DIR AND DEFINED ENV{WEBVIEW2_SDK_DIR})
-    set(WEBVIEW2_SDK_DIR "$ENV{WEBVIEW2_SDK_DIR}")
-  endif()
-
-  if(NOT WEBVIEW2_SDK_DIR)
-    message(FATAL_ERROR "WEBVIEW2_SDK_DIR must point to the extracted Microsoft.Web.WebView2 package")
-  endif()
-
-  set(WEBVIEW2_INCLUDE_DIR "${WEBVIEW2_SDK_DIR}/build/native/include")
-  set(WEBVIEW2_LIBRARY "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2Loader.dll.lib")
-
-  if(NOT EXISTS "${WEBVIEW2_INCLUDE_DIR}/WebView2.h")
-    message(FATAL_ERROR "WebView2.h not found at ${WEBVIEW2_INCLUDE_DIR}")
-  endif()
-
-  if(NOT EXISTS "${WEBVIEW2_LIBRARY}")
-    message(FATAL_ERROR "WebView2 loader import library not found at ${WEBVIEW2_LIBRARY}")
-  endif()
-
-  target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_INCLUDE_DIR}")
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "${WEBVIEW2_LIBRARY}" ole32 winhttp)
-  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(NOT WIN32)
+  message(FATAL_ERROR "BSTTC supports Windows only")
 endif()
+
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE winhttp crypt32)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 target_link_libraries(
   ${CMAKE_PROJECT_NAME}
@@ -53,6 +33,13 @@ target_link_libraries(
 )
 
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_17)
+
+# Control Flow Guard
+target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE /guard:cf)
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE /guard:cf)
+
+# Keep the build path, which contains the user name, out of the DLL
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE /PDBALTPATH:bsttc.pdb)
 
 set_target_properties(
   ${CMAKE_PROJECT_NAME}

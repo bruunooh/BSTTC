@@ -11,8 +11,10 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDockWidget>
 #include <QFont>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -23,6 +25,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QMap>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPainter>
 #include <QPainterPath>
@@ -31,7 +34,7 @@
 #include <QPair>
 #include <QPointer>
 #include <QPushButton>
-#include <QResizeEvent>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QShowEvent>
 #include <QSizePolicy>
@@ -52,11 +55,13 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
-#include <wrl.h>
-#include <WebView2.h>
+#include <dpapi.h>
 #endif
 
+#include "obs-browser/browser-panel.hpp"
+
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -65,20 +70,27 @@
 #endif
 
 OBS_DECLARE_MODULE()
-OBS_MODULE_USE_DEFAULT_LOCALE("obs-shared-chat-highlighter", "en-US")
+OBS_MODULE_USE_DEFAULT_LOCALE("bsttc", "en-US")
 
 namespace {
 constexpr auto *kDockId = "bsttc_twitch_chat";
 constexpr auto *kStatsDockId = "bsttc_stream_together_stats";
 constexpr auto *kSettingsGroup = "bsttc";
-constexpr auto *kHighlightClass = "bsttc-from-this-channel";
+constexpr auto *kOwnAttribute = "data-bsttc-own";
+constexpr auto *kTestAttribute = "data-bsttc-test";
 constexpr auto *kStyleElementId = "bsttc-shared-chat-style";
 constexpr auto *kTwitchDeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
 constexpr auto *kTwitchOAuthScopes = "chat:read";
-constexpr int kAutoLoadDelayMs = 15000;
 constexpr int kAutoLoadRetryDelayMs = 5000;
 constexpr int kAutoLoadCrashGuardClearMs = 60000;
-bool webViewStartupAllowed = false;
+constexpr int kTestScriptResetMs = 15000;
+constexpr int kHttpTimeoutMs = 10000;
+constexpr int kMaxHttpResponseBytes = 1024 * 1024;
+bool startupFinished = false;
+QCef *browserPanels = nullptr;
+
+QString configuredChannel(bool prompt);
+bool obsIsWaitingForInput();
 
 struct HighlightStyle {
 	bool bold = true;
@@ -92,6 +104,10 @@ struct HighlightStyle {
 	QString outlineColor = "#000000";
 	int outlinePixels = 1;
 };
+
+// Third-party emotes in the chat. The values are the emote flags of BetterTTV, which loads all three.
+enum EmoteProvider { kEmotesBttv = 1, kEmotesFfz = 4, kEmotes7tv = 16 };
+constexpr int kAllEmoteProviders = kEmotesBttv | kEmotesFfz | kEmotes7tv;
 
 struct TwitchApiSettings {
 	QString clientId;
@@ -195,6 +211,18 @@ void saveAutoLoadChatEnabled(bool enabled)
 	settings.sync();
 }
 
+int loadEmoteProviders()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	return settings.value(QString::fromUtf8(kSettingsGroup) + "/emotes/providers", 0).toInt() & kAllEmoteProviders;
+}
+
+void saveEmoteProviders(int providers)
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	settings.setValue(QString::fromUtf8(kSettingsGroup) + "/emotes/providers", providers & kAllEmoteProviders);
+}
+
 bool consumeAutoLoadCrashGuard()
 {
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
@@ -209,23 +237,12 @@ bool consumeAutoLoadCrashGuard()
 	return armed;
 }
 
-void armAutoLoadCrashGuard()
+void setAutoLoadCrashGuard(bool armed)
 {
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
 	settings.beginGroup(kSettingsGroup);
 	settings.beginGroup("startup");
-	settings.setValue("autoLoadArmed", true);
-	settings.endGroup();
-	settings.endGroup();
-	settings.sync();
-}
-
-void clearAutoLoadCrashGuard()
-{
-	QSettings settings(settingsFilePath(), QSettings::IniFormat);
-	settings.beginGroup(kSettingsGroup);
-	settings.beginGroup("startup");
-	settings.setValue("autoLoadArmed", false);
+	settings.setValue("autoLoadArmed", armed);
 	settings.endGroup();
 	settings.endGroup();
 	settings.sync();
@@ -246,6 +263,34 @@ QString builtInTwitchClientId()
 	return QString::fromUtf8(BSTTC_TWITCH_CLIENT_ID).trimmed();
 }
 
+// Encrypts for the current Windows user. Returns an empty string on failure.
+QString protectSecret(const QString &secret)
+{
+	QByteArray plain = secret.toUtf8();
+	DATA_BLOB input = {static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE *>(plain.data())};
+	DATA_BLOB output = {};
+	if (plain.isEmpty() ||
+	    !CryptProtectData(&input, L"BSTTC", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output))
+		return {};
+	const QByteArray encrypted(reinterpret_cast<char *>(output.pbData), static_cast<int>(output.cbData));
+	LocalFree(output.pbData);
+	return QString::fromLatin1(encrypted.toBase64());
+}
+
+QString unprotectSecret(const QString &secret)
+{
+	QByteArray encrypted = QByteArray::fromBase64(secret.toLatin1());
+	DATA_BLOB input = {static_cast<DWORD>(encrypted.size()), reinterpret_cast<BYTE *>(encrypted.data())};
+	DATA_BLOB output = {};
+	if (encrypted.isEmpty() ||
+	    !CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output))
+		return {};
+	const QString plain = QString::fromUtf8(reinterpret_cast<char *>(output.pbData), static_cast<int>(output.cbData));
+	SecureZeroMemory(output.pbData, output.cbData);
+	LocalFree(output.pbData);
+	return plain;
+}
+
 TwitchApiSettings loadTwitchApiSettings()
 {
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
@@ -255,8 +300,8 @@ TwitchApiSettings loadTwitchApiSettings()
 	apiSettings.clientId = settings.value("clientId").toString().trimmed();
 	if (apiSettings.clientId.isEmpty())
 		apiSettings.clientId = builtInTwitchClientId();
-	apiSettings.accessToken = normalizedAccessToken(settings.value("accessToken").toString());
-	apiSettings.refreshToken = settings.value("refreshToken").toString().trimmed();
+	apiSettings.accessToken = unprotectSecret(settings.value("accessTokenProtected").toString());
+	apiSettings.refreshToken = unprotectSecret(settings.value("refreshTokenProtected").toString());
 	apiSettings.accessTokenExpiresAt = settings.value("accessTokenExpiresAt", 0).toLongLong();
 	settings.endGroup();
 	settings.endGroup();
@@ -265,16 +310,39 @@ TwitchApiSettings loadTwitchApiSettings()
 
 void saveTwitchApiSettings(const TwitchApiSettings &apiSettings)
 {
+	const QString accessToken = protectSecret(normalizedAccessToken(apiSettings.accessToken));
+	const QString refreshToken = protectSecret(apiSettings.refreshToken.trimmed());
+	if (accessToken.isEmpty() && !apiSettings.accessToken.isEmpty())
+		blog(LOG_WARNING, "[bsttc] Could not encrypt the Twitch login, it is not saved");
+
 	QSettings settings(settingsFilePath(), QSettings::IniFormat);
 	settings.beginGroup(kSettingsGroup);
 	settings.beginGroup("api");
 	settings.setValue("clientId", apiSettings.clientId.trimmed());
-	settings.setValue("accessToken", normalizedAccessToken(apiSettings.accessToken));
-	settings.setValue("refreshToken", apiSettings.refreshToken.trimmed());
+	settings.setValue("accessTokenProtected", accessToken);
+	settings.setValue("refreshTokenProtected", refreshToken);
 	settings.setValue("accessTokenExpiresAt", apiSettings.accessTokenExpiresAt);
+	settings.remove("accessToken");
+	settings.remove("refreshToken");
 	settings.endGroup();
 	settings.endGroup();
 	settings.sync();
+}
+
+// Versions up to 0.1.0 stored the tokens as plain text.
+void migratePlainTextTokens()
+{
+	QSettings settings(settingsFilePath(), QSettings::IniFormat);
+	const QString prefix = QString::fromUtf8(kSettingsGroup) + "/api/";
+	if (!settings.contains(prefix + "accessToken") && !settings.contains(prefix + "refreshToken"))
+		return;
+
+	TwitchApiSettings apiSettings = loadTwitchApiSettings();
+	if (apiSettings.accessToken.isEmpty()) {
+		apiSettings.accessToken = settings.value(prefix + "accessToken").toString();
+		apiSettings.refreshToken = settings.value(prefix + "refreshToken").toString();
+	}
+	saveTwitchApiSettings(apiSettings);
 }
 
 struct HttpJsonResult {
@@ -301,16 +369,27 @@ HttpJsonResult winHttpRequestJson(const QString &method, const QUrl &url, const 
 {
 	HttpJsonResult result;
 #ifdef _WIN32
-	const bool secure = url.scheme().compare("https", Qt::CaseInsensitive) == 0;
-	const INTERNET_PORT port = static_cast<INTERNET_PORT>(url.port(secure ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT));
+	if (url.scheme() != "https") {
+		result.error = "Nur HTTPS ist erlaubt.";
+		return result;
+	}
+	const INTERNET_PORT port = static_cast<INTERNET_PORT>(url.port(INTERNET_DEFAULT_HTTPS_PORT));
 	const QString host = url.host();
 
-	HINTERNET session = WinHttpOpen(L"BSTTC/0.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+	HINTERNET session = WinHttpOpen(L"BSTTC/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
 				       WINHTTP_NO_PROXY_BYPASS, 0);
 	if (!session) {
 		result.error = winHttpErrorText(GetLastError());
 		return result;
 	}
+
+	DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+	if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) {
+		// Windows 10 does not know TLS 1.3 here.
+		protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+		WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+	}
+	WinHttpSetTimeouts(session, kHttpTimeoutMs, kHttpTimeoutMs, kHttpTimeoutMs, kHttpTimeoutMs);
 
 	HINTERNET connection = WinHttpConnect(session, reinterpret_cast<LPCWSTR>(host.utf16()), port, 0);
 	if (!connection) {
@@ -327,9 +406,19 @@ HttpJsonResult winHttpRequestJson(const QString &method, const QUrl &url, const 
 
 	HINTERNET request = WinHttpOpenRequest(connection, reinterpret_cast<LPCWSTR>(method.utf16()),
 					     reinterpret_cast<LPCWSTR>(objectName.utf16()), nullptr, WINHTTP_NO_REFERER,
-					     WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+					     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
 	if (!request) {
 		result.error = winHttpErrorText(GetLastError());
+		WinHttpCloseHandle(connection);
+		WinHttpCloseHandle(session);
+		return result;
+	}
+
+	// A redirect would send the token to another address.
+	DWORD disabled = WINHTTP_DISABLE_REDIRECTS;
+	if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled))) {
+		result.error = winHttpErrorText(GetLastError());
+		WinHttpCloseHandle(request);
 		WinHttpCloseHandle(connection);
 		WinHttpCloseHandle(session);
 		return result;
@@ -379,6 +468,10 @@ HttpJsonResult winHttpRequestJson(const QString &method, const QUrl &url, const 
 		}
 		chunk.resize(static_cast<int>(read));
 		responseBody += chunk;
+		if (responseBody.size() > kMaxHttpResponseBytes) {
+			result.error = "Die Antwort ist zu groß.";
+			break;
+		}
 	} while (available > 0);
 
 	result.body = QString::fromUtf8(responseBody);
@@ -395,6 +488,16 @@ HttpJsonResult winHttpRequestJson(const QString &method, const QUrl &url, const 
 	return result;
 }
 
+// Requests can outlive the Qt application. Results are only delivered until OBS exits.
+std::mutex httpDeliveryMutex;
+bool httpDeliveryStopped = false;
+
+void stopHttpDelivery()
+{
+	std::lock_guard<std::mutex> lock(httpDeliveryMutex);
+	httpDeliveryStopped = true;
+}
+
 void winHttpRequestJsonAsync(QObject *context, const QString &method, const QUrl &url, const QByteArray &body,
 			     const QList<QPair<QByteArray, QByteArray>> &headers,
 			     const std::function<void(const HttpJsonResult &)> &callback)
@@ -406,6 +509,9 @@ void winHttpRequestJsonAsync(QObject *context, const QString &method, const QUrl
 	QPointer<QObject> guard(context);
 	std::thread([dispatcher, guard, method, url, body, headers, callback]() {
 		const HttpJsonResult result = winHttpRequestJson(method, url, body, headers);
+		std::lock_guard<std::mutex> lock(httpDeliveryMutex);
+		if (httpDeliveryStopped)
+			return;
 		QMetaObject::invokeMethod(dispatcher, [guard, callback, result]() {
 			if (guard)
 				callback(result);
@@ -460,13 +566,15 @@ QString highlightCss(const HighlightStyle &style)
 		lineRules += QStringLiteral("border-radius: 4px !important;\n");
 	}
 
+	// Only on the line itself: on nested elements a percentage would multiply with every level.
+	if (style.fontSizePercent != 100)
+		lineRules += QStringLiteral("font-size: ") + QString::number(style.fontSizePercent) +
+			     QStringLiteral("% !important;\nline-height: 1.5 !important;\n");
+
 	if (style.bold)
 		textRules += QStringLiteral("font-weight: 800 !important;\n");
 	if (style.italic)
 		textRules += QStringLiteral("font-style: italic !important;\n");
-	if (style.fontSizePercent != 100)
-		textRules += QStringLiteral("font-size: ") + QString::number(style.fontSizePercent) +
-			     QStringLiteral("% !important;\n");
 	if (style.useTextColor)
 		textRules += QStringLiteral("color: %1 !important;\n").arg(cssColor(style.textColor, "#ffffff"));
 	if (style.useOutline) {
@@ -474,11 +582,8 @@ QString highlightCss(const HighlightStyle &style)
 		textRules += QStringLiteral("text-shadow: %1 !important;\n").arg(outlineShadowCss(style.outlinePixels, color));
 	}
 
-	if (lineRules.isEmpty() && textRules.isEmpty())
-		textRules = QStringLiteral("font-weight: inherit !important;\n");
-
-	return QStringLiteral(".%1 {\n%2}\n.%1,\n.%1 * {\n%3}\n")
-		.arg(QString::fromUtf8(kHighlightClass), lineRules, textRules);
+	return QStringLiteral(":is([%1], [%2]) {\n%3}\n:is([%1], [%2]),\n:is([%1], [%2]) * {\n%4}\n")
+		.arg(QString::fromUtf8(kOwnAttribute), QString::fromUtf8(kTestAttribute), lineRules, textRules);
 }
 
 QString jsTemplateLiteral(QString value)
@@ -552,407 +657,323 @@ private:
 	HighlightStyle style;
 };
 
-class WebViewChatWidget final : public QWidget {
+QString highlightScript()
+{
+	const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
+	const char *script = R"JS(
+(() => {
+  if (!/(^|\.)twitch\.tv$/.test(location.hostname)) return;
+
+  const STYLE_ID = '%1';
+  const OWN_ATTRIBUTE = '%2';
+  const LINE_SELECTOR = '[data-a-target="chat-line-message"]';
+
+  let style = document.getElementById(STYLE_ID);
+  if (!style) {
+    style = document.createElement('style');
+    style.id = STYLE_ID;
+    document.documentElement.appendChild(style);
+  }
+  style.textContent = `%3`;
+
+  // Running the script again only updates the style.
+  if (window.__bsttcObserver) return;
+
+  // Twitch keeps the message behind a chat line in its React props.
+  function messageProps(line) {
+    const key = Object.keys(line).find((name) => name.startsWith('__reactFiber$'));
+    let fiber = key ? line[key] : null;
+    for (let depth = 0; fiber && depth < 12; ++depth, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (props && props.channelID && props.message && typeof props.message === 'object') return props;
+    }
+    return null;
+  }
+
+  function sessionActive(props) {
+    if (props.isSharedChatMessage) return true;
+    const channels = props.sharedChatDataByChannelID;
+    if (!channels) return false;
+    return (channels.size ?? Object.keys(channels).length) > 0;
+  }
+
+  let warned = false;
+  function mark(line) {
+    const props = messageProps(line);
+    if (!props) {
+      if (!warned) console.warn('[bsttc] Twitch chat line without message data, highlighting is not possible');
+      warned = true;
+      return;
+    }
+    // Outside a session nothing is highlighted. Within one, a message without a source was sent from here.
+    const source = props.message.sourceRoomID;
+    const own = sessionActive(props) && (!source || String(source) === String(props.channelID));
+    line.toggleAttribute(OWN_ATTRIBUTE, own);
+  }
+
+  function scan(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.matches(LINE_SELECTOR)) mark(node);
+    else node.querySelectorAll(LINE_SELECTOR).forEach(mark);
+  }
+
+  window.__bsttcObserver = new MutationObserver((mutations) => {
+    for (const mutation of mutations) mutation.addedNodes.forEach(scan);
+  });
+  window.__bsttcObserver.observe(document.documentElement, { childList: true, subtree: true });
+  scan(document.documentElement);
+})();
+)JS";
+	return QString::fromUtf8(script).arg(QString::fromUtf8(kStyleElementId), QString::fromUtf8(kOwnAttribute), css);
+}
+
+// Runs BetterTTV in the chat page, the same way OBS does in its own Twitch dock.
+QString emoteScript()
+{
+	const int providers = loadEmoteProviders();
+	if (!providers)
+		return {};
+
+	const char *script = R"JS(
+(() => {
+  // Only in the chat itself, never on pages such as the Twitch login.
+  if (location.origin !== 'https://www.twitch.tv' || !/^\/popout\/[^/]+\/chat\/?$/.test(location.pathname)) return;
+  if (window.__betterttv) return;
+
+  const ALL_PROVIDERS = %1;
+  const DEFAULT_FLAGS = 2 | 32; // animated emotes, emote modifiers
+  let settings = {};
+  try {
+    settings = JSON.parse(localStorage.getItem('bttv_settings')) || {};
+  } catch (error) {
+    console.warn('[bsttc] Replacing unreadable BetterTTV settings');
+  }
+  const [flags, changed] = Array.isArray(settings.emotes) ? settings.emotes : [DEFAULT_FLAGS, 0];
+  settings.emotes = [(flags & ~ALL_PROVIDERS) | %2, changed | ALL_PROVIDERS];
+  localStorage.setItem('bttv_settings', JSON.stringify(settings));
+
+  const script = document.createElement('script');
+  script.src = 'https://cdn.betterttv.net/betterttv.js';
+  script.onerror = () => console.warn('[bsttc] BetterTTV could not be loaded');
+  document.head.appendChild(script);
+})();
+)JS";
+	return QString::fromUtf8(script).arg(QString::number(kAllEmoteProviders), QString::number(providers));
+}
+
+QString pageScript()
+{
+	return highlightScript() + emoteScript();
+}
+
+QString highlightTestScript()
+{
+	const char *script = R"JS(
+(() => {
+  const deadline = Date.now() + 10000;
+  const run = () => {
+    const line = Array.from(document.querySelectorAll('[data-a-target="chat-line-message"]')).at(-1);
+    if (line) {
+      line.setAttribute('%1', '');
+      line.scrollIntoView({ block: 'nearest' });
+      setTimeout(() => line.removeAttribute('%1'), 8000);
+      return;
+    }
+    if (Date.now() < deadline) {
+      setTimeout(run, 300);
+      return;
+    }
+    const notice = document.createElement('div');
+    notice.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:999999;padding:10px 12px;border-radius:6px;background:#9147ff;color:#fff;font:600 13px Arial,sans-serif;text-align:center;';
+    notice.textContent = 'BSTTC Test: Schreibe zuerst eine Chatnachricht, dann erneut testen.';
+    document.body.appendChild(notice);
+    setTimeout(() => notice.remove(), 4500);
+  };
+  run();
+})();
+)JS";
+	return QString::fromUtf8(script).arg(QString::fromUtf8(kTestAttribute));
+}
+
+// Hosts Twitch's popout chat in the browser that ships with OBS (obs-browser).
+class ChatDockWidget final : public QWidget {
 public:
-	explicit WebViewChatWidget(const QString &channel, QWidget *parent = nullptr) : QWidget(parent), channel(channel)
+	explicit ChatDockWidget(const QString &channel, QWidget *parent = nullptr) : QWidget(parent), channel(channel)
 	{
-		setAttribute(Qt::WA_NativeWindow);
 		setMinimumSize(240, 320);
 
-		loadingLabel = new QLabel("Loading...", this);
-		loadingLabel->setAlignment(Qt::AlignCenter);
-		loadingLabel->setStyleSheet(
-			"QLabel { background: #0e0e10; color: #efeff1; font-size: 14px; font-weight: 600; }");
-		loadingLabel->setGeometry(rect());
-		loadingLabel->hide();
-	}
+		layout = new QVBoxLayout(this);
+		layout->setContentsMargins(0, 0, 0, 0);
 
-	~WebViewChatWidget() override
-	{
-#ifdef _WIN32
-		webview.Reset();
-		controller.Reset();
-		environment.Reset();
-#endif
+		placeholder = new QWidget(this);
+		placeholder->setStyleSheet("QWidget { background: #0e0e10; color: #efeff1; }"
+					   "QPushButton { background: #9147ff; border: 0; border-radius: 4px; padding: 7px 14px; }");
+		auto *placeholderLayout = new QVBoxLayout(placeholder);
+		placeholderLabel = new QLabel("Der Chat ist noch nicht geladen.", placeholder);
+		placeholderLabel->setAlignment(Qt::AlignCenter);
+		placeholderLabel->setWordWrap(true);
+		auto *loadButton = new QPushButton("Chat laden", placeholder);
+		QObject::connect(loadButton, &QPushButton::clicked, this, [this]() { loadChat(); });
+		placeholderLayout->addStretch();
+		placeholderLayout->addWidget(placeholderLabel);
+		placeholderLayout->addWidget(loadButton, 0, Qt::AlignCenter);
+		placeholderLayout->addStretch();
+		layout->addWidget(placeholder);
 	}
 
 	void setChannelName(const QString &channelName)
 	{
 		channel = channelName;
-#ifdef _WIN32
-		if (webview) {
-			const std::wstring url = chatUrl();
-			webview->Navigate(url.c_str());
-		} else if (webViewStartupAllowed && isVisible()) {
-			ensureWebViewStarted();
+		if (browser)
+			browser->setURL(chatUrl());
+	}
+
+	// Loads the chat, or loads it again if the dock shows another page by now.
+	bool loadChat(const QString &extraScript = QString())
+	{
+		if (!startupFinished)
+			return false;
+
+		if (channel.isEmpty())
+			channel = configuredChannel(false);
+		if (channel.isEmpty()) {
+			placeholderLabel->setText("Kein Twitch-Kanal gesetzt.\nWerkzeuge > BSTTC > Kanal festlegen");
+			return false;
 		}
-#endif
+
+		if (browser) {
+			browser->setURL(chatUrl());
+			return true;
+		}
+
+		if (!browserPanels)
+			browserPanels = obs_browser_init_panel();
+		browser = browserPanels ? browserPanels->create_widget(this, chatUrl()) : nullptr;
+		if (!browser) {
+			placeholderLabel->setText("Der OBS-Browser ist nicht verfügbar.\nBitte das Plugin obs-browser aktivieren.");
+			blog(LOG_WARNING, "[bsttc] obs-browser is not available, chat cannot be shown");
+			return false;
+		}
+
+		// Must be set before the widget is shown, because that creates the browser. Popups stay forbidden:
+		// OBS then opens links from the chat in the default browser, where the address is visible.
+		browser->setStartupScript((pageScript() + extraScript).toStdString());
+		placeholder->hide();
+		layout->addWidget(browser);
+		browser->show();
+		return true;
 	}
 
-	void ensureWebViewStarted()
+	// Called once OBS has started and whenever the dock becomes visible.
+	void autoLoadChat()
 	{
-#ifdef _WIN32
-		if (!webViewStartupAllowed || !isVisible())
+		if (!startupFinished || browser || autoLoadBlocked || !isVisible() || !loadAutoLoadChatEnabled())
 			return;
 
-		showLoadingPlaceholder();
-		QTimer::singleShot(0, this, [this]() { initialize(); });
-#endif
+		if (obsIsWaitingForInput()) {
+			placeholderLabel->setText("Warte auf OBS...");
+			if (!autoLoadPending) {
+				autoLoadPending = true;
+				QTimer::singleShot(kAutoLoadRetryDelayMs, this, [this]() {
+					autoLoadPending = false;
+					autoLoadChat();
+				});
+			}
+			return;
+		}
+
+		setAutoLoadCrashGuard(true);
+		if (!loadChat()) {
+			setAutoLoadCrashGuard(false);
+			return;
+		}
+		QTimer::singleShot(kAutoLoadCrashGuardClearMs, this, []() { setAutoLoadCrashGuard(false); });
 	}
 
-	void showLoadingPlaceholder(const QString &message = "Loading...")
+	void blockAutoLoad()
 	{
-		if (initialized)
-			return;
-
-		loadingLabel->setText(message);
-		loadingLabel->setGeometry(rect());
-		loadingLabel->show();
-		loadingLabel->raise();
+		autoLoadBlocked = true;
+		placeholderLabel->setText("OBS wurde beim letzten Mal nicht sauber beendet.\n"
+					  "Der Chat wird deshalb einmal nicht automatisch geladen.");
 	}
 
 	void applyHighlightStyle()
 	{
-#ifdef _WIN32
-		if (!webview)
+		if (!browser)
 			return;
-
-		const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
-		const QString script = QString::fromUtf8(R"JS(
-(() => {
-  let style = document.getElementById('%1');
-  if (!style) {
-    style = document.createElement('style');
-    style.id = '%1';
-    document.documentElement.appendChild(style);
-  }
-  style.textContent = `%2`;
-})();
-)JS")
-					       .arg(QString::fromUtf8(kStyleElementId), css);
-		const std::wstring wideScript = script.toStdWString();
-		webview->ExecuteScript(wideScript.c_str(), nullptr);
-#endif
+		browser->setStartupScript(pageScript().toStdString());
+		browser->executeJavaScript(highlightScript().toStdString());
 	}
 
-	void testHighlight(int remainingAttempts = 10)
+	// Loaded emote scripts cannot be removed from a page, so the chat is loaded again.
+	void applyEmoteProviders()
 	{
-#ifdef _WIN32
-		if (!webview) {
-			if (remainingAttempts > 0)
-				QTimer::singleShot(300, this, [this, remainingAttempts]() { testHighlight(remainingAttempts - 1); });
+		if (!browser)
+			return;
+		browser->setStartupScript(pageScript().toStdString());
+		browser->setURL(chatUrl());
+	}
+
+	void testHighlight()
+	{
+		if (browser) {
+			browser->executeJavaScript(highlightTestScript().toStdString());
 			return;
 		}
 
-		const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
-		const QString script = QString::fromUtf8(R"JS(
-(() => {
-  const HIGHLIGHT_CLASS = '%1';
-  let style = document.getElementById('%2');
-  if (!style) {
-    style = document.createElement('style');
-    style.id = '%2';
-    document.documentElement.appendChild(style);
-  }
-  style.textContent = `%3`;
+		// A new browser cannot run scripts yet, so the test runs once the page has loaded.
+		if (loadChat(highlightTestScript()))
+			QTimer::singleShot(kTestScriptResetMs, this, [this]() {
+				if (browser)
+					browser->setStartupScript(pageScript().toStdString());
+			});
+	}
 
-  const lines = Array.from(document.querySelectorAll('[data-a-target="chat-line-message"]'));
-  const line = lines.at(-1);
-  if (line) {
-    line.classList.add(HIGHLIGHT_CLASS);
-    line.scrollIntoView({ block: 'nearest' });
-    return 'highlighted';
-  }
-
-  let notice = document.getElementById('bsttc-test-notice');
-  if (!notice) {
-    notice = document.createElement('div');
-    notice.id = 'bsttc-test-notice';
-    notice.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:999999;padding:10px 12px;border-radius:6px;background:#9147ff;color:#fff;font:600 13px Arial,sans-serif;text-align:center;';
-    document.body.appendChild(notice);
-  }
-  notice.textContent = 'BSTTC Test: Schreibe zuerst eine Chatnachricht, dann erneut testen.';
-  setTimeout(() => notice.remove(), 4500);
-  return 'no-lines';
-})();
-)JS")
-					       .arg(QString::fromUtf8(kHighlightClass), QString::fromUtf8(kStyleElementId), css);
-		const std::wstring wideScript = script.toStdWString();
-		webview->ExecuteScript(wideScript.c_str(), nullptr);
-#endif
+	// Must run before OBS shuts its browser down.
+	void closeChat()
+	{
+		autoLoadBlocked = true;
+		delete browser;
+		browser = nullptr;
 	}
 
 protected:
 	void showEvent(QShowEvent *event) override
 	{
 		QWidget::showEvent(event);
-	}
-
-	void resizeEvent(QResizeEvent *event) override
-	{
-		QWidget::resizeEvent(event);
-		if (loadingLabel)
-			loadingLabel->setGeometry(rect());
-		updateBounds();
+		QTimer::singleShot(0, this, [this]() { autoLoadChat(); });
 	}
 
 private:
 	QString channel;
-	bool initializing = false;
-	bool initialized = false;
-	QLabel *loadingLabel = nullptr;
+	QVBoxLayout *layout = nullptr;
+	QWidget *placeholder = nullptr;
+	QLabel *placeholderLabel = nullptr;
+	QCefWidget *browser = nullptr;
+	bool autoLoadBlocked = false;
+	bool autoLoadPending = false;
 
-#ifdef _WIN32
-	Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment;
-	Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller;
-	Microsoft::WRL::ComPtr<ICoreWebView2> webview;
-#endif
-
-	std::wstring webviewUserDataFolder() const
+	std::string chatUrl() const
 	{
-		QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-		if (path.isEmpty())
-			path = QDir::tempPath();
-		path += "/BSTTC/WebView2";
-		QDir().mkpath(path);
-		return path.toStdWString();
-	}
-
-	std::wstring chatUrl() const
-	{
-		if (channel.trimmed().isEmpty())
-			return L"about:blank";
-
-		const QString url = "https://www.twitch.tv/popout/" + channel + "/chat";
-		return url.toStdWString();
-	}
-
-	std::wstring startupScript() const
-	{
-		const QString css = jsTemplateLiteral(highlightCss(loadHighlightStyle()));
-		const char *script = R"JS(
-(() => {
-  const STYLE_ID = '%1';
-  const HIGHLIGHT_CLASS = '%2';
-  const pending = [];
-  const maxPending = 120;
-
-  function installStyle() {
-    let style = document.getElementById(STYLE_ID);
-    if (!style) {
-      style = document.createElement('style');
-      style.id = STYLE_ID;
-      document.documentElement.appendChild(style);
-    }
-    style.textContent = `%3`;
-  }
-
-  function unescapeTagValue(value) {
-    return String(value || '')
-      .replace(/\\s/g, ' ')
-      .replace(/\\:/g, ';')
-      .replace(/\\r/g, '\r')
-      .replace(/\\n/g, '\n');
-  }
-
-  function parseTags(line) {
-    const tags = Object.create(null);
-    if (!line || line[0] !== '@') return tags;
-    const end = line.indexOf(' ');
-    if (end < 0) return tags;
-    for (const part of line.slice(1, end).split(';')) {
-      const eq = part.indexOf('=');
-      if (eq < 0) {
-        tags[part] = '';
-      } else {
-        tags[part.slice(0, eq)] = unescapeTagValue(part.slice(eq + 1));
-      }
-    }
-    return tags;
-  }
-
-  function parsePrivmsg(line) {
-    if (!line || !line.includes(' PRIVMSG ')) return null;
-    const tags = parseTags(line);
-    const markerIndex = line.indexOf(' :', line.indexOf(' PRIVMSG '));
-    const message = markerIndex >= 0 ? line.slice(markerIndex + 2) : '';
-    const roomId = tags['room-id'] || '';
-    const sourceRoomId = tags['source-room-id'] || roomId;
-    if (!message || !roomId || !sourceRoomId) return null;
-    return { message, fromThisChannel: sourceRoomId === roomId, time: Date.now() };
-  }
-
-  function remember(line) {
-    const parsed = parsePrivmsg(line);
-    if (!parsed || !parsed.fromThisChannel) return;
-    pending.push(parsed);
-    while (pending.length > maxPending) pending.shift();
-  }
-
-  function textOf(el) {
-    return (el.textContent || '').replace(/\s+/g, ' ').trim();
-  }
-
-  function candidateLine(node) {
-    if (!node || node.nodeType !== 1) return null;
-    if (node.matches?.('[data-a-target="chat-line-message"]')) return node;
-    return node.querySelector?.('[data-a-target="chat-line-message"]') || null;
-  }
-
-  function markMatchingLine(node) {
-    const line = candidateLine(node);
-    if (!line || line.classList.contains(HIGHLIGHT_CLASS)) return;
-
-    const lineText = textOf(line);
-    const now = Date.now();
-    for (let i = pending.length - 1; i >= 0; --i) {
-      const item = pending[i];
-      if (now - item.time > 20000) {
-        pending.splice(i, 1);
-        continue;
-      }
-      if (lineText.includes(item.message)) {
-        line.classList.add(HIGHLIGHT_CLASS);
-        pending.splice(i, 1);
-        return;
-      }
-    }
-  }
-
-  function observeChat() {
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        for (const node of mutation.addedNodes) {
-          markMatchingLine(node);
-        }
-      }
-    });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-    document.querySelectorAll('[data-a-target="chat-line-message"]').forEach(markMatchingLine);
-  }
-
-  function hookWebSocket() {
-    if (window.__bsttcWebSocketHooked || !window.WebSocket) return;
-    window.__bsttcWebSocketHooked = true;
-    const NativeWebSocket = window.WebSocket;
-
-    function PatchedWebSocket(...args) {
-      const socket = new NativeWebSocket(...args);
-      socket.addEventListener('message', (event) => {
-        if (typeof event.data !== 'string') return;
-        for (const line of event.data.split(/\r?\n/)) remember(line);
-      });
-      return socket;
-    }
-
-    PatchedWebSocket.prototype = NativeWebSocket.prototype;
-    Object.setPrototypeOf(PatchedWebSocket, NativeWebSocket);
-    window.WebSocket = PatchedWebSocket;
-  }
-
-  function boot() {
-    installStyle();
-    hookWebSocket();
-    observeChat();
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot, { once: true });
-  } else {
-    boot();
-  }
-})();
-)JS";
-		return QString::fromUtf8(script)
-			.arg(QString::fromUtf8(kStyleElementId), QString::fromUtf8(kHighlightClass), css)
-			.toStdWString();
-	}
-
-	void initialize()
-	{
-#ifdef _WIN32
-		if (initialized || initializing)
-			return;
-
-		initializing = true;
-		const HRESULT coInitResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-		if (FAILED(coInitResult) && coInitResult != RPC_E_CHANGED_MODE) {
-			initializing = false;
-			blog(LOG_WARNING, "[bsttc] COM initialization failed: 0x%08lx",
-			     static_cast<unsigned long>(coInitResult));
-			return;
-		}
-
-		const std::wstring userData = webviewUserDataFolder();
-		HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-			nullptr, userData.c_str(), nullptr,
-			Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-				[this](HRESULT result, ICoreWebView2Environment *createdEnvironment) -> HRESULT {
-					if (FAILED(result) || !createdEnvironment) {
-						initializing = false;
-						blog(LOG_WARNING, "[bsttc] WebView2 environment creation failed: 0x%08lx",
-						     static_cast<unsigned long>(result));
-						return S_OK;
-					}
-
-					environment = createdEnvironment;
-					HWND parentHwnd = reinterpret_cast<HWND>(winId());
-					environment->CreateCoreWebView2Controller(
-						parentHwnd,
-						Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-							[this](HRESULT controllerResult, ICoreWebView2Controller *createdController) -> HRESULT {
-								if (FAILED(controllerResult) || !createdController) {
-									initializing = false;
-									blog(LOG_WARNING, "[bsttc] WebView2 controller creation failed: 0x%08lx",
-									     static_cast<unsigned long>(controllerResult));
-									return S_OK;
-								}
-
-								controller = createdController;
-								controller->get_CoreWebView2(&webview);
-								updateBounds();
-
-								if (webview) {
-									const std::wstring script = startupScript();
-									webview->AddScriptToExecuteOnDocumentCreated(script.c_str(), nullptr);
-									const std::wstring url = chatUrl();
-									webview->Navigate(url.c_str());
-								}
-
-								initialized = true;
-								initializing = false;
-								if (loadingLabel)
-									loadingLabel->hide();
-								return S_OK;
-							})
-							.Get());
-
-					return S_OK;
-				})
-				.Get());
-
-		if (FAILED(hr)) {
-			initializing = false;
-			blog(LOG_WARNING, "[bsttc] WebView2 startup failed: 0x%08lx", static_cast<unsigned long>(hr));
-		}
-#endif
-	}
-
-	void updateBounds()
-	{
-#ifdef _WIN32
-		if (!controller)
-			return;
-
-		RECT bounds = {0, 0, width(), height()};
-		controller->put_Bounds(bounds);
-#endif
+		return "https://www.twitch.tv/popout/" + QUrl::toPercentEncoding(channel).toStdString() + "/chat";
 	}
 };
 
-QWidget *dock = nullptr;
+ChatDockWidget *dock = nullptr;
 class SharedChatStatsDock;
 SharedChatStatsDock *statsDock = nullptr;
+
+// OBS wraps plugin widgets in a QDockWidget. Showing only the inner widget leaves a closed dock closed.
+void revealDock(QWidget *widget)
+{
+	for (QWidget *parent = widget; parent; parent = parent->parentWidget()) {
+		if (auto *dockWidget = qobject_cast<QDockWidget *>(parent)) {
+			dockWidget->show();
+			dockWidget->raise();
+			return;
+		}
+	}
+}
 
 QString normalizedLogin(QString value)
 {
@@ -960,6 +981,12 @@ QString normalizedLogin(QString value)
 	if (value.startsWith(u'#'))
 		value.remove(0, 1);
 	return value;
+}
+
+bool validLogin(const QString &login)
+{
+	static const QRegularExpression pattern("\\A[a-z0-9_]{1,25}\\z");
+	return pattern.match(login).hasMatch();
 }
 
 QString configString(config_t *config, const char *section, const char *name)
@@ -983,7 +1010,7 @@ QString obsTwitchLogin()
 	for (config_t *config : configs) {
 		for (const char *section : sections) {
 			const QString value = configString(config, section, "Name");
-			if (!value.isEmpty())
+			if (validLogin(normalizedLogin(value)))
 				return normalizedLogin(value);
 		}
 	}
@@ -997,15 +1024,14 @@ QString configuredChannel(bool prompt)
 	settings.beginGroup(kSettingsGroup);
 	QString channel = normalizedLogin(settings.value("channel").toString());
 	settings.endGroup();
-
-	if (channel.isEmpty())
+	if (!validLogin(channel))
 		channel = obsTwitchLogin();
 
 	if (channel.isEmpty() && prompt) {
 		bool ok = false;
 		channel = QInputDialog::getText(nullptr, "BSTTC", "Twitch-Kanal:", QLineEdit::Normal, QString(), &ok);
 		channel = normalizedLogin(channel);
-		if (!ok)
+		if (!ok || !validLogin(channel))
 			channel.clear();
 	}
 
@@ -1049,6 +1075,7 @@ public:
 		statusLabel = new QLabel("Noch nicht aktualisiert", this);
 		statusLabel->setObjectName("bsttcStatsStatus");
 		statusLabel->setWordWrap(true);
+		statusLabel->setTextFormat(Qt::PlainText);
 
 		rowsWidget = new QWidget(this);
 		rowsLayout = new QVBoxLayout(rowsWidget);
@@ -1128,6 +1155,7 @@ private:
 	QPushButton *connectButton = nullptr;
 	QWidget *rowsWidget = nullptr;
 	QVBoxLayout *rowsLayout = nullptr;
+	QList<std::function<void(const TwitchApiSettings &)>> waitingForToken;
 
 	void updateConnectionState()
 	{
@@ -1179,6 +1207,7 @@ private:
 		for (auto it = names.constBegin(); it != names.constEnd(); ++it) {
 			const int count = viewers.value(it.key(), 0);
 			auto *row = new QLabel(QString("%1  %2").arg(it.value(), QString::number(count)), rowsWidget);
+			row->setTextFormat(Qt::PlainText);
 			row->setStyleSheet("QLabel { color: #efeff1; font-size: 12px; }");
 			rowsLayout->addWidget(row);
 		}
@@ -1207,54 +1236,82 @@ private:
 		return QDateTime::currentSecsSinceEpoch() >= apiSettings.accessTokenExpiresAt;
 	}
 
-	void postForm(const QUrl &url, const QUrlQuery &form, const std::function<void(int, const QJsonObject &)> &callback)
+	using TokenCallback = std::function<void(const TwitchApiSettings &)>;
+
+	void loginExpired()
 	{
-		const QByteArray body = form.toString(QUrl::FullyEncoded).toUtf8();
-		QList<QPair<QByteArray, QByteArray>> headers = {
-			{"Content-Type", "application/x-www-form-urlencoded"},
-		};
-		winHttpRequestJsonAsync(this, "POST", url, body, headers, [this, callback](const HttpJsonResult &result) {
-			if (!result.error.isEmpty()) {
-				renderEmpty("Twitch Netzwerkfehler: " + result.error);
-				return;
-			}
-			callback(result.statusCode, result.json);
-		});
+		blog(LOG_WARNING, "[bsttc] Twitch rejected the login, a new connection is needed");
+		TwitchApiSettings apiSettings = loadTwitchApiSettings();
+		apiSettings.accessToken.clear();
+		apiSettings.refreshToken.clear();
+		apiSettings.accessTokenExpiresAt = 0;
+		saveTwitchApiSettings(apiSettings);
+		updateConnectionState();
+		renderEmpty("Twitch-Verbindung abgelaufen. Bitte erneut verbinden.");
 	}
 
-	void refreshAccessToken(const TwitchApiSettings &apiSettings, const std::function<void(TwitchApiSettings)> &callback)
+	// Twitch accepts a refresh token only once, so parallel requests share one refresh.
+	void refreshAccessToken(const TwitchApiSettings &apiSettings, const TokenCallback &callback)
 	{
 		if (apiSettings.clientId.isEmpty() || apiSettings.refreshToken.isEmpty()) {
-			setConnectionState(false, "Twitch erneut verbinden");
-			renderEmpty("Twitch Verbindung abgelaufen. Bitte erneut verbinden.");
+			loginExpired();
 			return;
 		}
 
+		waitingForToken.append(callback);
+		if (waitingForToken.size() > 1)
+			return;
+
+		setStatus("Twitch Token wird erneuert...");
 		QUrlQuery form;
 		form.addQueryItem("client_id", apiSettings.clientId);
 		form.addQueryItem("grant_type", "refresh_token");
 		form.addQueryItem("refresh_token", apiSettings.refreshToken);
-		postForm(QUrl("https://id.twitch.tv/oauth2/token"), form, [this, apiSettings, callback](int statusCode, const QJsonObject &json) {
-			if (statusCode < 200 || statusCode >= 300) {
-				setConnectionState(false, "Twitch erneut verbinden");
-				renderEmpty("Twitch Verbindung abgelaufen. Bitte erneut verbinden.");
+		const QList<QPair<QByteArray, QByteArray>> headers = {
+			{"Content-Type", "application/x-www-form-urlencoded"},
+		};
+		winHttpRequestJsonAsync(this, "POST", QUrl("https://id.twitch.tv/oauth2/token"),
+					form.toString(QUrl::FullyEncoded).toUtf8(), headers,
+					[this, apiSettings](const HttpJsonResult &result) { finishTokenRefresh(apiSettings, result); });
+	}
+
+	void finishTokenRefresh(const TwitchApiSettings &used, const HttpJsonResult &result)
+	{
+		const QList<TokenCallback> callbacks = waitingForToken;
+		waitingForToken.clear();
+
+		TwitchApiSettings updated = loadTwitchApiSettings();
+		const bool reconnected = updated.refreshToken != used.refreshToken;
+		if (!reconnected) {
+			if (result.statusCode == 400 || result.statusCode == 401) {
+				loginExpired();
+				return;
+			}
+			const QString accessToken = normalizedAccessToken(result.json.value("access_token").toString());
+			if (!result.error.isEmpty() || result.statusCode != 200 || accessToken.isEmpty()) {
+				renderEmpty("Twitch Token konnte nicht erneuert werden: " + httpErrorMessage(result));
 				return;
 			}
 
-			TwitchApiSettings updated = apiSettings;
-			updated.accessToken = normalizedAccessToken(json.value("access_token").toString());
-			const QString refreshToken = json.value("refresh_token").toString();
+			updated.accessToken = accessToken;
+			const QString refreshToken = result.json.value("refresh_token").toString();
 			if (!refreshToken.isEmpty())
 				updated.refreshToken = refreshToken;
-			const int expiresIn = json.value("expires_in").toInt();
+			const int expiresIn = result.json.value("expires_in").toInt();
 			updated.accessTokenExpiresAt = expiresIn > 0 ? QDateTime::currentSecsSinceEpoch() + expiresIn - 60 : 0;
 			saveTwitchApiSettings(updated);
-			updateConnectionState();
+		}
+
+		updateConnectionState();
+		if (updated.accessToken.isEmpty()) {
+			renderEmpty("Twitch nicht verbunden. Im BSTTC-Menü verbinden.");
+			return;
+		}
+		for (const TokenCallback &callback : callbacks)
 			callback(updated);
-		});
 	}
 
-	void withAccessToken(const std::function<void(TwitchApiSettings)> &callback)
+	void withAccessToken(const TokenCallback &callback)
 	{
 		const TwitchApiSettings apiSettings = loadTwitchApiSettings();
 		if (apiSettings.clientId.isEmpty() || apiSettings.accessToken.isEmpty()) {
@@ -1262,25 +1319,34 @@ private:
 			return;
 		}
 
-		if (tokenNeedsRefresh(apiSettings)) {
-			setStatus("Twitch Token wird erneuert...");
+		if (tokenNeedsRefresh(apiSettings))
 			refreshAccessToken(apiSettings, callback);
-			return;
-		}
-
-		callback(apiSettings);
+		else
+			callback(apiSettings);
 	}
 
 	void getJson(const QUrl &url, const std::function<void(const QJsonObject &)> &callback)
 	{
 		withAccessToken([this, url, callback](const TwitchApiSettings &apiSettings) {
-			QList<QPair<QByteArray, QByteArray>> headers = {
-				{"Client-Id", apiSettings.clientId.toUtf8()},
-				{"Authorization", ("Bearer " + apiSettings.accessToken).toUtf8()},
-			};
-			winHttpRequestJsonAsync(this, "GET", url, {}, headers, [this, callback](const HttpJsonResult &result) {
+			requestJson(url, apiSettings, true, callback);
+		});
+	}
+
+	void requestJson(const QUrl &url, const TwitchApiSettings &apiSettings, bool retryLogin,
+			 const std::function<void(const QJsonObject &)> &callback)
+	{
+		const QList<QPair<QByteArray, QByteArray>> headers = {
+			{"Client-Id", apiSettings.clientId.toUtf8()},
+			{"Authorization", ("Bearer " + apiSettings.accessToken).toUtf8()},
+		};
+		winHttpRequestJsonAsync(
+			this, "GET", url, {}, headers, [this, url, apiSettings, retryLogin, callback](const HttpJsonResult &result) {
 				if (!result.error.isEmpty()) {
 					renderEmpty("Twitch Netzwerkfehler: " + result.error);
+					return;
+				}
+				if (result.statusCode == 401) {
+					handleRejectedToken(url, apiSettings, retryLogin, callback);
 					return;
 				}
 				if (result.statusCode < 200 || result.statusCode >= 300) {
@@ -1294,7 +1360,22 @@ private:
 
 				callback(result.json);
 			});
-		});
+	}
+
+	void handleRejectedToken(const QUrl &url, const TwitchApiSettings &rejected, bool retryLogin,
+				 const std::function<void(const QJsonObject &)> &callback)
+	{
+		const TokenCallback retry = [this, url, callback](const TwitchApiSettings &apiSettings) {
+			requestJson(url, apiSettings, false, callback);
+		};
+
+		const TwitchApiSettings current = loadTwitchApiSettings();
+		if (!retryLogin)
+			loginExpired();
+		else if (!current.accessToken.isEmpty() && current.accessToken != rejected.accessToken)
+			retry(current);
+		else
+			refreshAccessToken(current, retry);
 	}
 
 	void fetchUserId(const QString &login, const std::function<void(const QString &)> &callback)
@@ -1558,10 +1639,8 @@ bool registerChatDock(bool prompt, bool reveal)
 	}
 
 	if (dock) {
-		if (reveal) {
-			dock->show();
-			dock->raise();
-		}
+		if (reveal)
+			revealDock(dock);
 		return true;
 	}
 
@@ -1569,7 +1648,7 @@ bool registerChatDock(bool prompt, bool reveal)
 	if (channel.isEmpty() && prompt)
 		return false;
 
-	dock = new WebViewChatWidget(channel);
+	dock = new ChatDockWidget(channel);
 	dock->setObjectName(kDockId);
 	dock->resize(340, 620);
 	dock->setWindowTitle("BSTTC");
@@ -1586,7 +1665,7 @@ bool registerChatDock(bool prompt, bool reveal)
 	}
 
 	if (reveal)
-		dock->show();
+		revealDock(dock);
 	return true;
 }
 
@@ -1598,10 +1677,8 @@ bool registerStatsDock(bool reveal)
 	}
 
 	if (statsDock) {
-		if (reveal) {
-			statsDock->show();
-			statsDock->raise();
-		}
+		if (reveal)
+			revealDock(statsDock);
 		return true;
 	}
 
@@ -1622,7 +1699,7 @@ bool registerStatsDock(bool reveal)
 	}
 
 	if (reveal)
-		statsDock->show();
+		revealDock(statsDock);
 	return true;
 }
 
@@ -1638,19 +1715,19 @@ void setChannelCallback(void *)
 		normalizedLogin(QInputDialog::getText(nullptr, "BSTTC", "Twitch-Kanal:", QLineEdit::Normal, current, &ok));
 	if (!ok || channel.isEmpty())
 		return;
+	if (!validLogin(channel)) {
+		QMessageBox::warning(QApplication::activeWindow(), "BSTTC",
+				     "Das ist kein gültiger Kanalname. Erlaubt sind Buchstaben, Ziffern und Unterstriche.");
+		return;
+	}
 
 	settings.beginGroup(kSettingsGroup);
 	settings.setValue("channel", channel);
 	settings.endGroup();
 	settings.sync();
 
-	if (dock) {
-		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
-		dock->show();
-		dock->raise();
-	} else if (registerChatDock(false, true)) {
-		static_cast<WebViewChatWidget *>(dock)->setChannelName(channel);
-	}
+	if (registerChatDock(false, true))
+		dock->setChannelName(channel);
 
 	if (statsDock)
 		statsDock->refresh();
@@ -1658,19 +1735,14 @@ void setChannelCallback(void *)
 
 void testHighlightCallback(void *)
 {
-	if (!dock && !registerChatDock(true, true))
-		return;
-
-	static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
-	static_cast<WebViewChatWidget *>(dock)->testHighlight();
+	if (registerChatDock(true, true))
+		dock->testHighlight();
 }
 
 void loadChatCallback(void *)
 {
-	if (!registerChatDock(true, true))
-		return;
-
-	static_cast<WebViewChatWidget *>(dock)->ensureWebViewStarted();
+	if (registerChatDock(true, true))
+		dock->loadChat();
 }
 
 void showStatsDockCallback(void *)
@@ -1690,7 +1762,9 @@ void configureTwitchApiCallback(void *)
 	auto *layout = new QVBoxLayout(&dialog);
 	auto *statusLabel = new QLabel(&dialog);
 	statusLabel->setWordWrap(true);
+	statusLabel->setTextFormat(Qt::PlainText);
 	auto *codeLabel = new QLabel("Code: -", &dialog);
+	codeLabel->setTextFormat(Qt::PlainText);
 	QFont codeFont = codeLabel->font();
 	codeFont.setPointSize(codeFont.pointSize() + 7);
 	codeFont.setBold(true);
@@ -1782,6 +1856,7 @@ void configureTwitchApiCallback(void *)
 				      const int expiresIn = result.json.value("expires_in").toInt();
 				      updated.accessTokenExpiresAt = expiresIn > 0 ? QDateTime::currentSecsSinceEpoch() + expiresIn - 60 : 0;
 				      saveTwitchApiSettings(updated);
+				      blog(LOG_INFO, "[bsttc] Twitch connected");
 				      pollTimer.stop();
 				      statusLabel->setText("Twitch ist verbunden.");
 				      if (statsDock)
@@ -1818,6 +1893,10 @@ void configureTwitchApiCallback(void *)
 				      deviceCode = result.json.value("device_code").toString();
 				      userCode = result.json.value("user_code").toString();
 				      verificationUri = result.json.value("verification_uri").toString();
+				      const QUrl verificationUrl(verificationUri);
+				      if (verificationUrl.scheme() != "https" ||
+					  (verificationUrl.host() != "twitch.tv" && !verificationUrl.host().endsWith(".twitch.tv")))
+					      verificationUri.clear();
 				      const int expiresIn = result.json.value("expires_in").toInt(1800);
 				      pollIntervalMs = qMax(1000, result.json.value("interval").toInt(5) * 1000);
 				      expiresAt = QDateTime::currentSecsSinceEpoch() + expiresIn;
@@ -1848,6 +1927,29 @@ void configureTwitchApiCallback(void *)
 	dialog.exec();
 }
 
+void disconnectTwitch()
+{
+	TwitchApiSettings apiSettings = loadTwitchApiSettings();
+	const QString accessToken = apiSettings.accessToken;
+	apiSettings.accessToken.clear();
+	apiSettings.refreshToken.clear();
+	apiSettings.accessTokenExpiresAt = 0;
+	saveTwitchApiSettings(apiSettings);
+	if (statsDock)
+		statsDock->refresh();
+	if (accessToken.isEmpty())
+		return;
+
+	QUrlQuery form;
+	form.addQueryItem("client_id", apiSettings.clientId);
+	form.addQueryItem("token", accessToken);
+	winHttpRequestJsonAsync(QApplication::instance(), "POST", QUrl("https://id.twitch.tv/oauth2/revoke"),
+				form.toString(QUrl::FullyEncoded).toUtf8(),
+				{{"Content-Type", "application/x-www-form-urlencoded"}}, [](const HttpJsonResult &result) {
+					blog(LOG_INFO, "[bsttc] Twitch disconnected, token revocation returned HTTP %d", result.statusCode);
+				});
+}
+
 bool obsIsWaitingForInput()
 {
 	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
@@ -1861,40 +1963,6 @@ bool obsIsWaitingForInput()
 	return false;
 }
 
-void tryAutomaticChatLoad()
-{
-	registerChatDock(false, false);
-	if (!dock || !dock->isVisible())
-		return;
-
-	auto *chatDock = static_cast<WebViewChatWidget *>(dock);
-	if (obsIsWaitingForInput()) {
-		chatDock->showLoadingPlaceholder("Warte auf OBS...");
-		QTimer::singleShot(kAutoLoadRetryDelayMs, []() { tryAutomaticChatLoad(); });
-		return;
-	}
-
-	armAutoLoadCrashGuard();
-	chatDock->ensureWebViewStarted();
-	QTimer::singleShot(kAutoLoadCrashGuardClearMs, []() { clearAutoLoadCrashGuard(); });
-}
-
-void scheduleAutomaticChatLoad()
-{
-	if (!loadAutoLoadChatEnabled())
-		return;
-
-	if (consumeAutoLoadCrashGuard()) {
-		blog(LOG_WARNING, "[bsttc] Skipped automatic chat load after previous startup did not complete");
-		return;
-	}
-
-	if (dock && dock->isVisible())
-		static_cast<WebViewChatWidget *>(dock)->showLoadingPlaceholder("Loading...");
-
-	QTimer::singleShot(kAutoLoadDelayMs, []() { tryAutomaticChatLoad(); });
-}
-
 void highlightSettingsCallback(void *)
 {
 	HighlightStyle style = loadHighlightStyle();
@@ -1905,7 +1973,38 @@ void highlightSettingsCallback(void *)
 	saveHighlightStyle(style);
 
 	if (dock)
-		static_cast<WebViewChatWidget *>(dock)->applyHighlightStyle();
+		dock->applyHighlightStyle();
+}
+
+QGroupBox *createEmoteOptions(QWidget *parent)
+{
+	auto *group = new QGroupBox("Zusätzliche Emotes im Chat", parent);
+	auto *layout = new QVBoxLayout(group);
+	const QList<QPair<QString, int>> options = {
+		{"BetterTTV", kEmotesBttv},
+		{"7TV", kEmotes7tv},
+		{"FrankerFaceZ", kEmotesFfz},
+	};
+	const int providers = loadEmoteProviders();
+	for (const auto &option : options) {
+		const int provider = option.second;
+		auto *check = new QCheckBox(option.first, group);
+		check->setChecked(providers & provider);
+		QObject::connect(check, &QCheckBox::toggled, [provider](bool checked) {
+			const int current = loadEmoteProviders();
+			saveEmoteProviders(checked ? current | provider : current & ~provider);
+			if (dock)
+				dock->applyEmoteProviders();
+		});
+		layout->addWidget(check);
+	}
+
+	auto *note = new QLabel("Lädt das Skript von BetterTTV in den Chat. Es läuft dort mit deiner Twitch-Anmeldung, "
+				"wie die Browser-Erweiterung.",
+				group);
+	note->setWordWrap(true);
+	layout->addWidget(note);
+	return group;
 }
 
 void showControlDialog(void *)
@@ -1922,6 +2021,7 @@ void showControlDialog(void *)
 	auto *testButton = new QPushButton("Test-Hervorhebung", &dialog);
 	auto *statsButton = new QPushButton("Stats-Dock anzeigen", &dialog);
 	auto *apiButton = new QPushButton("Twitch verbinden", &dialog);
+	auto *disconnectButton = new QPushButton("Twitch trennen", &dialog);
 	auto *autoLoadCheck = new QCheckBox("Chat nach OBS-Start automatisch laden", &dialog);
 	autoLoadCheck->setChecked(loadAutoLoadChatEnabled());
 
@@ -1931,7 +2031,9 @@ void showControlDialog(void *)
 	layout->addWidget(testButton);
 	layout->addWidget(statsButton);
 	layout->addWidget(apiButton);
+	layout->addWidget(disconnectButton);
 	layout->addWidget(autoLoadCheck);
+	layout->addWidget(createEmoteOptions(&dialog));
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
 	layout->addWidget(buttons);
@@ -1942,6 +2044,7 @@ void showControlDialog(void *)
 	QObject::connect(testButton, &QPushButton::clicked, []() { testHighlightCallback(nullptr); });
 	QObject::connect(statsButton, &QPushButton::clicked, []() { showStatsDockCallback(nullptr); });
 	QObject::connect(apiButton, &QPushButton::clicked, []() { configureTwitchApiCallback(nullptr); });
+	QObject::connect(disconnectButton, &QPushButton::clicked, []() { disconnectTwitch(); });
 	QObject::connect(autoLoadCheck, &QCheckBox::toggled, [](bool checked) { saveAutoLoadChatEnabled(checked); });
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
@@ -1950,24 +2053,37 @@ void showControlDialog(void *)
 
 void frontendEventCallback(enum obs_frontend_event event, void *)
 {
-	if (event != OBS_FRONTEND_EVENT_FINISHED_LOADING)
-		return;
-
-	webViewStartupAllowed = true;
-	QTimer::singleShot(1000, []() {
+	if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+		startupFinished = true;
 		registerChatDock(false, false);
 		registerStatsDock(false);
-	});
-	scheduleAutomaticChatLoad();
+		if (consumeAutoLoadCrashGuard()) {
+			blog(LOG_WARNING, "[bsttc] Skipped automatic chat load because OBS did not exit cleanly");
+			if (dock)
+				dock->blockAutoLoad();
+		} else if (dock) {
+			dock->autoLoadChat();
+		}
+	} else if (event == OBS_FRONTEND_EVENT_EXIT) {
+		// The browser has to be gone before OBS shuts obs-browser down.
+		startupFinished = false;
+		stopHttpDelivery();
+		if (dock)
+			dock->closeChat();
+		delete browserPanels;
+		browserPanels = nullptr;
+		setAutoLoadCrashGuard(false);
+	}
 }
 } // namespace
 
 bool obs_module_load(void)
 {
 #ifndef _WIN32
-	blog(LOG_WARNING, "[bsttc] WebView2 dock is Windows-only");
+	blog(LOG_WARNING, "[bsttc] This plugin is Windows-only");
 	return false;
 #else
+	migratePlainTextTokens();
 	obs_frontend_add_tools_menu_item("BSTTC", showControlDialog, nullptr);
 	registerChatDock(false, false);
 	registerStatsDock(false);
@@ -1979,7 +2095,6 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
-	webViewStartupAllowed = false;
 	obs_frontend_remove_event_callback(frontendEventCallback, nullptr);
 	if (dock)
 		obs_frontend_remove_dock(kDockId);
@@ -1997,5 +2112,5 @@ const char *obs_module_name(void)
 
 const char *obs_module_description(void)
 {
-	return "Adds a native OBS dock hosting Twitch's real web chat in WebView2 and highlights Shared Chat messages from the current channel.";
+	return "Adds a native OBS dock hosting Twitch's real web chat and highlights Shared Chat messages from the current channel.";
 }

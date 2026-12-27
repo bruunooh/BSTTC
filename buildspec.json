@@ -5,7 +5,7 @@
             "baseUrl": "https://github.com/obsproject/obs-studio/archive/refs/tags",
             "label": "OBS sources",
             "hashes": {
-                "windows-x64": ""
+                "windows-x64": "21cba22292985cf0da967d5c618999b40eaa32b73d2ab8b06154b5ea1b3d3798"
             }
         },
         "prebuilt": {
@@ -35,7 +35,7 @@
     },
     "name": "bsttc",
     "displayName": "BSTTC - Better Stream Together Twitch Chat-Plugin for OBS",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "author": "Manuel",
     "website": "https://github.com/bruunooh/BSTTC",
     "email": ""
