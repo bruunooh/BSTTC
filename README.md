@@ -88,7 +88,13 @@ All of this is in **Tools > BSTTC**:
 
 This was a self-assessment, not an independent audit or certification.
 
-To check your download, run this in PowerShell in the download folder and compare the result with the SHA-256 above:
+### VirusTotal
+
+0 of 67 security vendors flagged this file on 2026-12-27: [VirusTotal report](https://www.virustotal.com/gui/file/b8f1f1ce5edd5c268aeccea1a65c53d1b5be4d0c9331e41c6f1af76bdfbec473).
+
+### Check your download
+
+Run this in PowerShell in the download folder and compare the result with the SHA-256 above:
 
 ```powershell
 Get-FileHash bsttc-1.0.0-windows-x64.zip
