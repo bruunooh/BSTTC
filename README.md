@@ -90,7 +90,7 @@ This was a self-assessment, not an independent audit or certification.
 
 ### VirusTotal
 
-0 of 67 security vendors flagged BSTTC 1.0.0 on 2026-12-27: [VirusTotal report](https://www.virustotal.com/gui/file/b8f1f1ce5edd5c268aeccea1a65c53d1b5be4d0c9331e41c6f1af76bdfbec473). The scanned ZIP contained the same `bsttc.dll`. Only the license texts were added to the ZIP afterwards, so its SHA-256 is different.
+0 of 67 security vendors flagged this file on 2026-12-27: [VirusTotal report](https://www.virustotal.com/gui/file/1e85f1631f6ed166234d26cf8c1ef1974bc2d7bb0143e21508886fc38cd332fb).
 
 ### Check your download
 
