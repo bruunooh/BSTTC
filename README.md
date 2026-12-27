@@ -77,7 +77,7 @@ All of this is in **Tools > BSTTC**:
 | Standard | OWASP ASVS 5.0.0, Level 1 and 2, as far as it applies to a desktop plugin |
 | Version | 1.0.0 |
 | File | `bsttc-1.0.0-windows-x64.zip` |
-| SHA-256 | `b8f1f1ce5edd5c268aeccea1a65c53d1b5be4d0c9331e41c6f1af76bdfbec473` |
+| SHA-256 | `1e85f1631f6ed166234d26cf8c1ef1974bc2d7bb0143e21508886fc38cd332fb` |
 
 | Severity | Found | Fixed | Open or accepted |
 | --- | --- | --- | --- |
@@ -90,7 +90,7 @@ This was a self-assessment, not an independent audit or certification.
 
 ### VirusTotal
 
-0 of 67 security vendors flagged this file on 2026-12-27: [VirusTotal report](https://www.virustotal.com/gui/file/b8f1f1ce5edd5c268aeccea1a65c53d1b5be4d0c9331e41c6f1af76bdfbec473).
+0 of 67 security vendors flagged BSTTC 1.0.0 on 2026-12-27: [VirusTotal report](https://www.virustotal.com/gui/file/b8f1f1ce5edd5c268aeccea1a65c53d1b5be4d0c9331e41c6f1af76bdfbec473). The scanned ZIP contained the same `bsttc.dll`. Only the license texts were added to the ZIP afterwards, so its SHA-256 is different.
 
 ### Check your download
 
@@ -104,4 +104,10 @@ Get-FileHash bsttc-1.0.0-windows-x64.zip
 
 BSTTC is built for Windows x64 against OBS 32.1.2 and was tested with OBS 33.0.3. The [Windows Build workflow](.github/workflows/windows-build.yml) puts these sources into the official OBS plugin template and builds them. To build locally, do the same with CMake 3.28 or newer and Visual Studio 2022.
 
-`src/obs-browser/browser-panel.hpp` is an unchanged copy of the interface header of the OBS browser plugin.
+`src/obs-browser/browser-panel.hpp` is an unchanged copy of the interface header of the OBS browser plugin. [NOTICE](NOTICE) names its source and license.
+
+## License
+
+BSTTC is free and will stay free. If you paid for it, you did not get it from us. The official version is always available here at no cost.
+
+Copyright (C) 2026 bruunooh. BSTTC is licensed under the [GNU General Public License](LICENSE), version 2 or any later version. You may use, change and share it. If you share it, you must provide the source code under the same license.

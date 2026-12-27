@@ -43,6 +43,8 @@ jobs:
           Copy-Item -Recurse -Force bsttc-source\src src
           Remove-Item -Recurse -Force data -ErrorAction SilentlyContinue
           Copy-Item -Recurse -Force bsttc-source\data data
+          Copy-Item -Force bsttc-source\LICENSE data\LICENSE.txt
+          Copy-Item -Force bsttc-source\NOTICE data\NOTICE.txt
 
       - name: Build plugin
         uses: ./.github/actions/build-plugin
@@ -75,6 +77,7 @@ jobs:
 
           Copy-Item -Force "$ExtractPath\bsttc\bin\64bit\bsttc.dll" "$InstallPath\obs-plugins\64bit\bsttc.dll"
           Copy-Item -Force "$ExtractPath\bsttc\data\locale\en-US.ini" "$InstallPath\data\obs-plugins\bsttc\locale\en-US.ini"
+          Copy-Item -Force "$ExtractPath\bsttc\data\*.txt" "$InstallPath\data\obs-plugins\bsttc"
 
           Compress-Archive -Force -Path "$InstallPath\*" -DestinationPath "release\BSTTC-OBS-manual-install-$Version.zip"
 

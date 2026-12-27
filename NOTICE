@@ -1,0 +1,25 @@
+BSTTC - Better Stream Together Twitch Chat
+Copyright (C) 2026 bruunooh
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+Source code: https://github.com/bruunooh/BSTTC
+
+Third-party file
+----------------
+
+src/obs-browser/browser-panel.hpp is an unchanged copy of
+panel/browser-panel.hpp from the OBS browser plugin:
+
+  Source:  https://github.com/obsproject/obs-browser
+  Commit:  08a0ada1, as used by OBS Studio 33.0.3
+  Authors: the OBS Project and contributors
+  License: GNU General Public License version 2, see the license text
